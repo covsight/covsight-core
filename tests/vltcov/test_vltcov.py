@@ -1,7 +1,8 @@
 """Verilator coverage.dat import (format 'vltcov').
 
 The fixtures in testdata/vltcov were produced by Verilator 5.052 (see
-regen.sh).  The per-kind covered/total counts printed by
+regen.sh), except labs_*, which come from Verilator Labs (regen_labs.sh): it
+writes covergroup points with other keys.  The per-kind covered/total counts printed by
 ``verilator_coverage --report summary`` serve as an independent oracle for
 the import: every point must land somewhere, and once in the database the
 same counts must be recoverable.
@@ -13,6 +14,8 @@ import pytest
 from covsight.core.api.enums import CoverTypeT, HistoryNodeKind, ScopeTypeT, TestStatusT
 from covsight.core.conversion import apply_test_info
 from covsight.core.ext.registry import FormatRegistry
+from covsight.core.mem.mem_factory import MemFactory
+from covsight.core.merge import DbMerger
 from covsight.core.ncdb.ncdb_reader import NcdbReader
 from covsight.core.ncdb.ncdb_writer import NcdbWriter
 from covsight.core.vltcov import (
@@ -146,7 +149,8 @@ def test_per_instance_fsm_duplicates_folded(vltdir):
     assert got == exp
 
 
-@pytest.mark.parametrize("name", ["cov_top", "hier_top", "hier_top_pi"])
+@pytest.mark.parametrize("name", ["cov_top", "hier_top", "hier_top_pi",
+                                  "labs_probe_1", "labs_opts"])
 def test_ncdb_roundtrip(vltdir, tmp_path, name):
     db = read_vlt_coverage(str(vltdir / ("%s.dat" % name)), include_std=True)
     out = tmp_path / ("%s.cdb" % name)
@@ -215,6 +219,121 @@ def test_unknown_kind_warns():
     m = VltToUcis()
     m.map(items)
     assert any("mystery" in w for w in m.warnings)
+
+
+# --------------------------------------------------------------------------
+# Verilator Labs covergroups
+# --------------------------------------------------------------------------
+LABS_CG = "probe_pkg::xfer_cov::cg"
+
+
+def find_cg(db, name):
+    """The only covergroup called ``name``, wherever it is."""
+    def walk(scopes):
+        for s in scopes:
+            if s.getScopeType() == ScopeTypeT.COVERGROUP and s.getScopeName() == name:
+                yield s
+            yield from walk(s.scopes(ScopeTypeT.ALL))
+    (cg,) = walk(db.scopes(ScopeTypeT.ALL))
+    return cg
+
+
+def member(cg, name):
+    (ret,) = [s for s in cg.scopes(ScopeTypeT.ALL) if s.getScopeName() == name]
+    return ret
+
+
+def bin_types(scope):
+    return {ci.getName(): ci.getCoverData().type
+            for ci in scope.coverItems(CoverTypeT.ALL)}
+
+
+def crossed(cross):
+    return [cross.getIthCrossedCoverpoint(i).getScopeName()
+            for i in range(cross.getNumCrossedCoverpoints())]
+
+
+def assert_probe(db, counts):
+    """The shape of labs_probe.sv's covergroup, and its cp_mode counts."""
+    cg = find_cg(db, LABS_CG)
+    assert {s.getScopeName(): s.getScopeType() for s in cg.scopes(ScopeTypeT.ALL)} == {
+        "cp_mode": ScopeTypeT.COVERPOINT, "cp_ch": ScopeTypeT.COVERPOINT,
+        "x_mode_ch": ScopeTypeT.CROSS}
+    assert bins(member(cg, "cp_mode")) == counts
+    assert bin_types(member(cg, "cp_mode")) == {
+        "norm": CoverTypeT.CVGBIN, "hs": CoverTypeT.CVGBIN,
+        "ll": CoverTypeT.CVGBIN, "bad": CoverTypeT.ILLEGALBIN}
+    assert bin_types(member(cg, "cp_ch")) == {
+        "c[0]": CoverTypeT.CVGBIN, "c[1]": CoverTypeT.CVGBIN,
+        "c[2]": CoverTypeT.CVGBIN, "c[3]": CoverTypeT.CVGBIN,
+        "hi": CoverTypeT.IGNOREBIN}
+    x = member(cg, "x_mode_ch")
+    assert crossed(x) == ["cp_mode", "cp_ch"]
+    assert set(bins(x)) == {"<%s,c[%d]>" % (m, c)
+                            for m in ("norm", "hs", "ll") for c in range(4)}
+    return cg
+
+
+def test_labs_keys_get_long_names():
+    assert decode_keys("\001B\002lo\001Bt\002ignore\001C\0021\001Cb\002a,b") == {
+        "bin": "lo", "bin_type": "ignore", "cross": "1", "Cb": "a,b"}
+
+
+def test_labs_probe_structure(vltdir):
+    db = read_vlt_coverage(str(vltdir / "labs_probe_1.dat"))
+    assert_probe(db, {"norm": 583, "hs": 340, "ll": 77, "bad": 0})
+
+
+def test_labs_probe_survives_ncdb(vltdir, tmp_path):
+    db = read_vlt_coverage(str(vltdir / "labs_probe_1.dat"))
+    out = str(tmp_path / "p.cdb")
+    NcdbWriter().write(db, out)
+    assert_probe(NcdbReader().read(out), {"norm": 583, "hs": 340, "ll": 77, "bad": 0})
+
+
+def test_labs_probe_merge_sums_counts(vltdir):
+    dbs = [read_vlt_coverage(str(vltdir / ("labs_probe_%d.dat" % i))) for i in (1, 2)]
+    out = MemFactory.create()
+    DbMerger().merge(out, dbs)
+    cg = assert_probe(out, {"norm": 1159, "hs": 662, "ll": 179, "bad": 0})
+    x = bins(member(cg, "x_mode_ch"))
+    assert x["<ll,c[0]>"] == 19 + 30
+    assert sum(x.values()) == 2000
+
+
+def assert_opts(db):
+    cg = find_cg(db, "labs_opts.cg")
+    assert [s.getScopeName() for s in find_cg(db, "labs_opts.cg2").scopes(ScopeTypeT.ALL)] == ["cp"]
+    a, b, x = (member(cg, n) for n in ("cp_a", "cp_b", "x_ab"))
+    assert [s.getWeight() for s in (cg, a, b, x)] == [3, 1, 2, 1]
+    assert [{ci.getCoverData().at_least for ci in s.coverItems(CoverTypeT.ALL)}
+            for s in (a, b, x)] == [{3}, {1}, {2}]
+    assert bins(a) == {"v[0]": 3, "v[1]": 3, "v[2]": 3, "v[3]": 2}
+    assert bin_types(b)["oth"] == CoverTypeT.DEFAULTBIN
+    # Declared cross bins carry no Cb, but belong to the cross all the same.
+    assert x.getScopeType() == ScopeTypeT.CROSS and crossed(x) == ["cp_a", "cp_b"]
+    assert bin_types(x)["ig"] == CoverTypeT.IGNOREBIN
+    assert bins(x)["both"] == 1
+
+
+def test_labs_options(vltdir, tmp_path):
+    db = read_vlt_coverage(str(vltdir / "labs_opts.dat"))
+    assert_opts(db)
+    cg = find_cg(db, "labs_opts.cg")
+    assert [member(cg, n).getAtLeast() for n in ("cp_a", "cp_b", "x_ab")] == [3, 1, 2]
+    out = str(tmp_path / "o.cdb")
+    NcdbWriter().write(db, out)
+    assert_opts(NcdbReader().read(out))
+
+
+@pytest.mark.parametrize("key", ["B", "bin"])
+def test_bin_name_with_dots(key):
+    items = VltParser().parse([
+        "C '\001t\002covergroup\001page\002v_covergroup/m.cg\001f\002m.sv\001l\0023"
+        "\001%s\002%s\001h\002m.cg.cp.%s' %d" % (key, name, name, count)
+        for name, count in (("lo.zero", 4), ("hi.x.y", 0))])
+    db = VltToUcis().map(items)
+    assert bins(member(find_cg(db, "m.cg"), "cp")) == {"lo.zero": 4, "hi.x.y": 0}
 
 
 # --------------------------------------------------------------------------

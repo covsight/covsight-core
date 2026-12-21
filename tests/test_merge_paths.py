@@ -124,7 +124,8 @@ def vlt_db(testdata_dir, name):
     return read_vlt_coverage(str(testdata_dir / "vltcov" / name))
 
 
-INPUTS = ["cov_top.dat", "hier_top.dat", "hier_top_pi.dat", "mixed"]
+INPUTS = ["cov_top.dat", "hier_top.dat", "hier_top_pi.dat", "labs_probe_1.dat",
+          "labs_opts.dat", "mixed"]
 
 
 @pytest.fixture(params=INPUTS)
