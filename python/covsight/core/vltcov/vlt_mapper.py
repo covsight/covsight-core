@@ -364,14 +364,12 @@ class VltToUcis:
 
         for (path, cg_name), cg_items in groups.items():
             cg = self._inst(path).createCovergroup(
-                cg_name, self._src(cg_items[0]), 1, SourceT.SV)
+                cg_name, self._src(cg_items[0]),
+                _int_key(cg_items[0], "Gw"), SourceT.SV)
 
-            # h = <cg>.<coverpoint|cross>.<bin>
             members: Dict[str, List[VltItem]] = OrderedDict()
             for it in cg_items:
-                parts = it.hier.split(".")
-                member = parts[1] if len(parts) >= 3 else "default"
-                members.setdefault(member, []).append(it)
+                members.setdefault(self._member_name(it), []).append(it)
 
             cps = OrderedDict()
             crosses = OrderedDict()
@@ -379,21 +377,40 @@ class VltToUcis:
                 if any(b.get("cross") == "1" for b in bins):
                     crosses[name] = bins
                     continue
-                cp = cg.createCoverpoint(name, self._src(bins[0]), 1, SourceT.SV)
+                cp = cg.createCoverpoint(name, self._src(bins[0]),
+                                         _int_key(bins[0], "w"), SourceT.SV)
+                cp.setAtLeast(_int_key(bins[0], "s"))
                 cps[name] = (cp, [self._bin_name(b) for b in bins])
                 for b in bins:
-                    cp.createBin(self._bin_name(b), self._src(b), 1, b.count,
+                    cp.createBin(self._bin_name(b), self._src(b),
+                                 _int_key(b, "s"), b.count,
                                  self._bin_name(b),
                                  _BIN_KIND.get(b.get("bin_type"), CoverTypeT.CVGBIN))
 
             for name, bins in crosses.items():
                 cp_names = self._cross_members(name, bins, cps)
-                cr = cg.createCross(name, self._src(bins[0]), 1, SourceT.SV,
+                cr = cg.createCross(name, self._src(bins[0]),
+                                    _int_key(bins[0], "w"), SourceT.SV,
                                     [cps[n][0] for n in cp_names])
+                cr.setAtLeast(_int_key(bins[0], "s"))
                 for b in bins:
-                    cr.createBin(self._bin_name(b), self._src(b), 1, b.count,
+                    cr.createBin(self._bin_name(b), self._src(b),
+                                 _int_key(b, "s"), b.count,
                                  b.get("Cb"),
                                  _BIN_KIND.get(b.get("bin_type"), CoverTypeT.CVGBIN))
+
+    @staticmethod
+    def _member_name(it: VltItem) -> str:
+        """Coverpoint or cross name, from ``h`` = ``<cg>.<member>.<bin>``.
+        ``<cg>`` (Labs: ``<module>.cg``) and ``<bin>`` may contain dots, so
+        strip them by value where the point states them."""
+        prefix, suffix = it.page_scope + ".", "." + it.get("bin")
+        if it.hier.startswith(prefix) and it.hier.endswith(suffix):
+            member = it.hier[len(prefix):-len(suffix)]
+            if member:
+                return member
+        parts = it.hier.split(".")
+        return parts[1] if len(parts) >= 3 else "default"
 
     @staticmethod
     def _bin_name(it: VltItem) -> str:
@@ -422,6 +439,14 @@ class VltToUcis:
     def _warn(self, msg: str):
         _log.warning(msg)
         self.warnings.append(msg)
+
+
+def _int_key(it: VltItem, key: str) -> int:
+    """Integer option ``key``; Verilator leaves out the default, 1."""
+    try:
+        return int(it.get(key, "1"))
+    except ValueError:
+        return 1
 
 
 def _unique(name: str, used: set) -> str:

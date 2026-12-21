@@ -10,10 +10,28 @@ Each data line is ``C '<keys>' <count>`` where ``<keys>`` is a sequence of
 ``h``  hierarchy (``top.u_*`` when instances are aggregated)
 ``o``  comment: block/if/else, toggle ``sig[i]:0->1``, expr term, FSM label
 ``S``  line ranges the point spans (``17-18,20``)
-``bin`` covergroup bin; ``cross=1`` + ``Cb=a,b`` for cross bins;
-       ``bin_type`` = default / ignore / illegal
 ``Fv`` FSM variable (full path), ``Ff``/``Ft`` FSM from/to state
 ====== =====================================================================
+
+Covergroup points add the keys below.  Verilator 5.052 writes three of them
+under their full names; Verilator Labs (5.055) has a short key for each.
+:func:`decode_keys` accepts both and always returns the 5.052 name:
+
+============ ====== ========================================================
+5.052        Labs   Meaning
+============ ====== ========================================================
+``bin``      ``B``  bin name (may itself contain ``.``)
+``bin_type`` ``Bt`` ``default`` / ``ignore`` / ``illegal``; absent if normal
+``cross``    ``C``  ``1`` on the bins of a cross
+``Cb``       ``Cb`` crossed bin names, ``a,b``; Labs leaves it out on
+                    explicitly declared cross bins
+(none)       ``s``  ``option.at_least``, when not 1
+(none)       ``w``  weight of the coverpoint or cross, when not 1
+(none)       ``Gw`` weight of the covergroup, when not 1
+============ ====== ========================================================
+
+``h`` is ``<covergroup type>.<coverpoint>.<bin>``.  5.052 names a covergroup
+declared in a module ``cg``; Labs names it ``<module>.cg``, in ``page`` too.
 """
 import re
 from dataclasses import dataclass, field
@@ -33,6 +51,10 @@ _PAGE_KINDS = (
     ("v_toggle", "toggle"),
     ("v_user", "user"),
 )
+
+
+# Verilator Labs' short covergroup keys -> the names 5.052 writes
+_KEY_ALIASES = {"B": "bin", "Bt": "bin_type", "C": "cross"}
 
 
 @dataclass
@@ -89,14 +111,15 @@ def _to_int(s: Optional[str]) -> int:
 
 
 def decode_keys(compact: str) -> Dict[str, str]:
-    """Decode ``\\001k\\002v\\001k\\002v`` into a dict."""
+    """Decode ``\\001k\\002v\\001k\\002v`` into a dict, with the short
+    covergroup keys of Verilator Labs mapped to their long names."""
     ret = {}
     for pair in compact.split("\001"):
         if not pair:
             continue
         key, sep, value = pair.partition("\002")
         if sep:
-            ret[key] = value
+            ret[_KEY_ALIASES.get(key, key)] = value
     return ret
 
 
