@@ -360,6 +360,7 @@ class NcdbMerger:
         """Load all sources into MemUCIS and use generic DbMerger."""
         from covsight.core.merge.db_merger import DbMerger
         from covsight.core.mem.mem_ucis import MemUCIS
+        from .testplan import Testplan
 
         dbs = [NcdbReader().read(s) for s in sources]
         out_db = MemUCIS()
@@ -375,6 +376,10 @@ class NcdbMerger:
             merge_node.getPhysicalName(),
             merge_node.getKind(),
         )
+
+        testplan_bytes = self._merge_testplans(sources, identical_only=True)
+        if testplan_bytes is not None:
+            out_db._testplan = Testplan.from_bytes(testplan_bytes)
 
         NcdbWriter().write(out_db, target)
 
@@ -580,36 +585,45 @@ class NcdbMerger:
 
     # ── Helpers ───────────────────────────────────────────────────────────
 
-    def _merge_testplans(self, sources: list):
+    def _merge_testplans(self, sources: list, identical_only: bool = False):
         """Return merged testplan bytes, or None if sources disagree.
 
         Strategy:
         1. If no source has a testplan → return None.
-        2. If all sources with a testplan share the same ``source_file`` →
-           return the bytes from whichever has the most recent ``import_timestamp``.
-        3. If sources have different ``source_file`` values → emit a warning
-           and return None (incompatible plans).
+        2. If all testplans are identical apart from ``source_file`` and
+           ``import_timestamp`` → return the most recently imported one.
+        3. If they differ but share the same ``source_file`` → return the most
+           recently imported one, unless *identical_only* is set.
+        4. Otherwise → emit a warning and return None (incompatible plans).
+
+        *identical_only* is for sources of different designs, where an equal
+        ``source_file`` does not mean two versions of one plan.
         """
-        import warnings
-        candidates = {}   # source_file → (import_timestamp, raw_bytes)
+        import json as _json
+        newest = None         # (import_timestamp, raw_bytes)
+        contents = []         # distinct plans, without the two keys above
+        source_files = []     # distinct, in source order
         for src in sources:
             with zipfile.ZipFile(src, "r") as zf:
                 if MEMBER_TESTPLAN not in zf.namelist():
                     continue
                 raw = zf.read(MEMBER_TESTPLAN)
-                import json as _json
-                d = _json.loads(raw)
-                sf = d.get("source_file", "")
-                ts = d.get("import_timestamp", "")
-                if sf not in candidates or ts > candidates[sf][0]:
-                    candidates[sf] = (ts, raw)
-        if not candidates:
+            content = _json.loads(raw)
+            source_file = content.pop("source_file", "")
+            timestamp = content.pop("import_timestamp", "")
+            if newest is None or timestamp > newest[0]:
+                newest = (timestamp, raw)
+            if content not in contents:
+                contents.append(content)
+            if source_file not in source_files:
+                source_files.append(source_file)
+        if newest is None:
             return None
-        if len(candidates) == 1:
-            return next(iter(candidates.values()))[1]
+        if len(contents) == 1 or (len(source_files) == 1 and not identical_only):
+            return newest[1]
         warnings.warn(
             f"Merging databases with different testplans "
-            f"({list(candidates.keys())}); testplan omitted from output.",
+            f"({source_files}); testplan omitted from output.",
             stacklevel=4,
         )
         return None

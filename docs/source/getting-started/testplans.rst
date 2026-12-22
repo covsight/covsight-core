@@ -86,6 +86,13 @@ After simulation, attach the testplan to the merged coverage database:
 The testplan is serialised inside the ``.cdb`` ZIP file and round-trips
 without data loss.
 
+A merge of databases that already carry a testplan keeps it when all of them
+carry the same one, even if it was loaded from different files.  Two versions of
+one plan (same ``source_file``) give the newest; any other mix is left out with
+a warning.  Databases of *different designs* keep only identical plans, and
+their waivers are not merged: attach the plan and the waivers after such a
+merge.
+
 
 Step 4 — Judge every row
 ========================

@@ -4,12 +4,14 @@ Tests for ucis.ncdb.ncdb_merger — same-schema and cross-schema merge.
 
 import os
 import tempfile
+import warnings
 import pytest
 
 from covsight.core.ncdb.ncdb_writer import NcdbWriter
 from covsight.core.ncdb.ncdb_reader import NcdbReader
 from covsight.core.ncdb.ncdb_merger import NcdbMerger
 from covsight.core.ncdb.manifest import Manifest
+from covsight.core.ncdb.testplan import Testplan, Testpoint
 from covsight.core.ncdb.constants import TOGGLE_BIN_0_TO_1, TOGGLE_BIN_1_TO_0
 from covsight.core.ncdb.dfs_util import (
     scope_bin_base, scope_bin_names, total_bin_count)
@@ -424,6 +426,77 @@ def test_cross_schema_merge_contributions_of_toggle_pairs(tmp_path, swap):
 
 
 # ── Idempotency: merge of single source ──────────────────────────────────
+
+# ── Testplans ─────────────────────────────────────────────────────────────
+
+def _merge_plans(tmp_path, *plans, scopes=("m", "m")):
+    """Merge one database per plan; the merged plan and the plan warnings."""
+    paths = []
+    for i, (plan, scope) in enumerate(zip(plans, scopes)):
+        db = _make_db_with_scope(scope, 3, "test_%d" % i)
+        db._testplan = plan
+        paths.append(str(tmp_path / ("%d.cdb" % i)))
+        _write_ncdb(db, paths[-1])
+    target = str(tmp_path / "m.cdb")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        NcdbMerger().merge(paths, target)
+    return (getattr(NcdbReader().read(target), "_testplan", None),
+            [w for w in caught if "different testplans" in str(w.message)])
+
+
+def _plan(source_file, day, row="reset"):
+    return Testplan(source_file=source_file,
+                    import_timestamp="2026-01-%02dT00:00:00Z" % day,
+                    testpoints=[Testpoint(row, stage="V1", tests=["t"])])
+
+
+#: The same design twice, and two different designs.
+_BOTH_PATHS = pytest.mark.parametrize("scopes", [("m", "m"), ("m", "n")])
+
+
+@_BOTH_PATHS
+@pytest.mark.parametrize("days", [(1, 2), (2, 1)])
+def test_merge_keeps_identical_plans_from_two_files(tmp_path, scopes, days):
+    plans = [_plan("%d.hjson" % day, day) for day in days]
+    merged, warned = _merge_plans(tmp_path, *plans, scopes=scopes)
+    assert not warned
+    assert merged.source_file == "2.hjson"      # the newest import
+    assert [t.name for t in merged.testpoints] == ["reset"]
+
+
+@_BOTH_PATHS
+def test_merge_drops_different_plans_with_a_warning(tmp_path, scopes):
+    merged, warned = _merge_plans(
+        tmp_path, _plan("a.hjson", 1), _plan("b.hjson", 2, "irq"),
+        scopes=scopes)
+    assert merged is None
+    assert len(warned) == 1
+
+
+def test_merge_takes_the_newest_version_of_one_plan(tmp_path):
+    merged, warned = _merge_plans(
+        tmp_path, _plan("a.hjson", 2, "irq"), _plan("a.hjson", 1))
+    assert not warned
+    assert [t.name for t in merged.testpoints] == ["irq"]
+
+
+def test_merge_of_two_designs_does_not_pick_one_plan(tmp_path):
+    """Two designs can both have a ``testplan.hjson``."""
+    merged, warned = _merge_plans(
+        tmp_path, _plan("testplan.hjson", 1), _plan("testplan.hjson", 2, "irq"),
+        scopes=("m", "n"))
+    assert merged is None
+    assert len(warned) == 1
+
+
+@_BOTH_PATHS
+def test_merge_keeps_the_only_plan(tmp_path, scopes):
+    merged, warned = _merge_plans(tmp_path, _plan("a.hjson", 1), None,
+                                  scopes=scopes)
+    assert not warned
+    assert merged.source_file == "a.hjson"
+
 
 def test_single_source_merge_is_identity():
     """Merging a single NCDB into itself should preserve counts exactly."""
