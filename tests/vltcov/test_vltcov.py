@@ -8,15 +8,19 @@ the import: every point must land somewhere, and once in the database the
 same counts must be recoverable.
 """
 import re
+import warnings
+from collections import Counter
 
 import pytest
 
+from covsight.core import testdata
 from covsight.core.api.enums import CoverTypeT, HistoryNodeKind, ScopeTypeT, TestStatusT
 from covsight.core.conversion import apply_test_info
 from covsight.core.ext.registry import FormatRegistry
 from covsight.core.mem.mem_factory import MemFactory
 from covsight.core.merge import DbMerger
 from covsight.core.ncdb.dfs_util import iter_flat_bins
+from covsight.core.ncdb.ncdb_merger import NcdbMerger, SchemaDriftWarning
 from covsight.core.ncdb.ncdb_reader import NcdbReader
 from covsight.core.ncdb.ncdb_writer import NcdbWriter
 from covsight.core.vltcov import (
@@ -412,6 +416,160 @@ def test_hits_when_mapping_into_a_used_database(vltdir, first, second):
     assert not set(found["a"]) & set(found["b"])
     assert found["a"] == alone[0]
     assert sorted(found["b"].values()) == sorted(alone[1].values())
+
+
+# --------------------------------------------------------------------------
+# Per-test hits through merges
+# --------------------------------------------------------------------------
+def _import(vltdir, tmp_path, name, test, **kw):
+    """Import *name*.dat as *test*; return (database, NCDB path)."""
+    db = read_vlt_coverage(str(vltdir / (name + ".dat")), test_name=test, **kw)
+    return db, _write(db, tmp_path / (test + ".cdb"))
+
+
+def _write(db, path):
+    NcdbWriter().write(db, str(path))
+    return str(path)
+
+
+def _merge(tmp_path, *paths, name="merged"):
+    """Merge files; return (merged database, its path)."""
+    out = str(tmp_path / (name + ".cdb"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SchemaDriftWarning)
+        NcdbMerger().merge(list(paths), out)
+    return NcdbReader().read(out), out
+
+
+def _total(*dbs):
+    """``{bin path: count}`` summed over *dbs*."""
+    total = Counter()
+    for db in dbs:
+        total.update(nonzero(db))
+    return dict(total)
+
+
+def _sum_hits(db):
+    total = Counter()
+    for found in hits(db).values():
+        total.update(found)
+    return dict(total)
+
+
+def _items(*bins):
+    """Parsed Verilator items from ``(keys, count)`` pairs, in that order."""
+    return VltParser().parse([
+        "C '%s' %d" % ("".join("\001%s\002%s" % kv for kv in keys.items()), count)
+        for keys, count in bins])
+
+
+def _toggle_items(*bins):
+    return _items(*(
+        (dict(f="m.sv", l="3", n="1", t="toggle", page="v_toggle/m", o=o, h="top.m"),
+         count) for o, count in bins))
+
+
+def test_merge_same_model_keeps_hits(vltdir, tmp_path):
+    a, pa = _import(vltdir, tmp_path, "labs_probe_1", "a")
+    b, pb = _import(vltdir, tmp_path, "labs_probe_2", "b")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SchemaDriftWarning)   # the fast path
+        NcdbMerger().merge([pa, pb], str(tmp_path / "m.cdb"))
+    merged = NcdbReader().read(str(tmp_path / "m.cdb"))
+    assert nonzero(a) != nonzero(b)
+    assert hits(merged) == {"a": nonzero(a), "b": nonzero(b)}
+    assert nonzero(merged) == _sum_hits(merged) == _total(a, b)
+
+
+@pytest.mark.parametrize("names", [
+    ("labs_probe_1", "labs_probe_2", "labs_probe_1"),
+    ("cov_top", "labs_opts", "hier_top"),
+    ("labs_probe_1", "labs_probe_2", "cov_top"),
+    ("cov_top", "labs_probe_1", "labs_probe_2")])
+def test_merge_of_merges_keeps_hits(vltdir, tmp_path, names):
+    (a, pa), (b, pb), (c, pc) = [
+        _import(vltdir, tmp_path, name, test) for name, test in zip(names, "abc")]
+    expected = {t: nonzero(db) for t, db in zip("abc", (a, b, c))}
+    _, inner = _merge(tmp_path, pa, pb, name="inner")
+    for n, paths in enumerate(((inner, pc), (pc, inner))):
+        merged, _ = _merge(tmp_path, *paths, name="outer%d" % n)
+        assert hits(merged) == expected
+        assert nonzero(merged) == _sum_hits(merged) == _total(a, b, c)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("other", ["uvm", "pss"])
+def test_merge_with_other_tools_keeps_hits(vltdir, tmp_path, other, swap):
+    a, pa = _import(vltdir, tmp_path, "cov_top", "vlt")
+    b = testdata.build(other)
+    if not b._per_test_data:      # give each bin a count that names it
+        for i, *_ in list(iter_flat_bins(b)):
+            b.record_test_association(0, i, 1000 + i)
+    assert hits(b)
+    paths = [pa, _write(b, tmp_path / "other.cdb")]
+    merged, _ = _merge(tmp_path, *(reversed(paths) if swap else paths))
+    assert hits(merged) == {"vlt": nonzero(a), **hits(b)}
+    assert nonzero(merged) == _total(a, b)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_merge_keeps_hits_of_toggle_bins(tmp_path, swap):
+    """Toggle pairs are stored 0->1 first, whatever order the file has."""
+    a = VltToUcis().map(_toggle_items(
+        ("s:1->0", 1), ("s:0->1", 2), ("r:1->0", 4)), test_name="a")
+    b = VltToUcis().map(_toggle_items(
+        ("s:1->0", 8), ("r:1->0", 16), ("r:0->1", 32)), test_name="b")
+    assert sorted(nonzero(a).values()) == [1, 2, 4]
+    assert sorted(nonzero(b).values()) == [8, 16, 32]
+    paths = [_write(a, tmp_path / "a.cdb"), _write(b, tmp_path / "b.cdb")]
+    merged, _ = _merge(tmp_path, *(reversed(paths) if swap else paths))
+    assert hits(merged) == {"a": nonzero(a), "b": nonzero(b)}
+    assert sorted(nonzero(merged).values()) == [2, 9, 20, 32]
+
+
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("second", ["labs_probe_2", "cov_top"])
+def test_merge_with_a_file_without_hits(vltdir, tmp_path, second, swap):
+    """The other file's hits stay right; the unknown ones are not invented."""
+    a, pa = _import(vltdir, tmp_path, "labs_probe_1", "a")
+    b, pb = _import(vltdir, tmp_path, second, "b", record_hits=False)
+    merged, _ = _merge(tmp_path, *((pb, pa) if swap else (pa, pb)))
+    assert hits(merged) == {"a": nonzero(a)}
+    assert nonzero(merged) == _total(a, b)
+
+
+@pytest.mark.parametrize("path", ["same model", "different models", "in memory"])
+def test_two_runs_together_reach_at_least(tmp_path, path):
+    """1 + 2 hits cover a bin that needs 3; neither run does alone."""
+    def run(test, count, *extra):
+        cg = dict(t="covergroup", page="v_covergroup/m.cg", f="m.sv", l="3")
+        return VltToUcis().map(_items(
+            ({**cg, "bin": "lo", "s": "3", "h": "m.cg.cp.lo"}, count),
+            *(({**cg, "bin": n, "h": "m.cg.other." + n}, 1) for n in extra)),
+            test_name=test)
+
+    def lo(db):
+        (ci,) = member(find_cg(db, "m.cg"), "cp").coverItems(CoverTypeT.ALL)
+        data = ci.getCoverData()
+        return data.data, data.at_least
+
+    def lo_hits(db):
+        return {t: [n for p, n in found.items() if p[-1] == "lo"]
+                for t, found in hits(db).items()}
+
+    a = run("a", 1)
+    b = run("b", 2, *(["x"] if path == "different models" else []))
+    assert (lo(a), lo(b)) == ((1, 3), (2, 3))
+    if path == "in memory":
+        merged = MemFactory.create()
+        DbMerger().merge(merged, [a, b])
+    else:
+        merged, _ = _merge(tmp_path, _write(a, tmp_path / "a.cdb"),
+                           _write(b, tmp_path / "b.cdb"))
+    again = NcdbReader().read(_write(merged, tmp_path / "again.cdb"))
+    for db in (merged, again):
+        assert lo(db) == (3, 3)
+        assert lo_hits(db) == {"a": [1], "b": [2]}
 
 
 # --------------------------------------------------------------------------
