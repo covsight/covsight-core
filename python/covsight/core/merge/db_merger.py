@@ -51,6 +51,9 @@ class DbMerger(object):
     locations, weights, goals, at_least, attributes, tags, covergroup options,
     toggle metadata -- comes from the first source that has the scope or item.
     Every scope and cover-item type is merged; none is special-cased away.
+
+    Per-test contributions follow their test and their bins, whose numbers
+    both change in the merge.
     """
 
     def __init__(self):
@@ -60,8 +63,15 @@ class DbMerger(object):
         self.dst_db = dst_db
         self._du_m: Dict[int, object] = {}       # id(src DU) -> dst DU
         self._du_name_m: Dict[tuple, object] = {}  # (type, name) -> dst DU
+        # Per source with contributions: (src scope, position, dst scope,
+        # position) of each cover item, positions being in coverItems() order.
+        self._item_moves: Dict[int, List[tuple]] = {
+            i: [] for i, db in enumerate(src_db_l)
+            if getattr(db, "_per_test_data", None)}
         self._merge_children(dst_db, list(src_db_l))
-        self._merge_history_nodes(dst_db, src_db_l)
+        dst_nodes = self._merge_history_nodes(dst_db, src_db_l)
+        if self._item_moves:
+            self._merge_contributions(dst_db, src_db_l, dst_nodes)
 
     # ------------------------------------------------------------------
     # Scopes
@@ -202,7 +212,16 @@ class DbMerger(object):
 
         # createNextCover returns an index or an item depending on the scope
         # class, so pick the new items up by position.
-        created = list(dst.coverItems(_ALL))[-len(merged):]
+        all_items = list(dst.coverItems(_ALL))
+        created = all_items[-len(merged):]
+        first = len(all_items) - len(merged)
+        for i, moves in self._item_moves.items():
+            if not items[i]:
+                continue
+            src_pos = {id(ci): n for n, ci in enumerate(items[i])}
+            for n, cis in enumerate(groups.values()):
+                if cis[i] is not None:
+                    moves.append((srcs[i], src_pos[id(cis[i])], dst, first + n))
         for dst_ci, present in zip(created, merged):
             if not hasattr(dst_ci, "setAttribute"):
                 continue
@@ -222,7 +241,12 @@ class DbMerger(object):
     # History
     # ------------------------------------------------------------------
     def _merge_history_nodes(self, dst_db, src_db_l: List[UCIS]):
-        """Copy history nodes from all source databases into *dst_db*."""
+        """Copy history nodes from all source databases into *dst_db*.
+
+        Returns, per source, the new nodes in the order of the source's own.
+        """
+        dst_nodes = []
+
         def _node_key(n):
             return getattr(n, 'history_id', id(n))
 
@@ -249,6 +273,41 @@ class DbMerger(object):
                 )
                 src_to_dst[_node_key(src_hn)] = dst_hn
                 self._copy_history_fields(dst_hn, src_hn)
+            dst_nodes.append([src_to_dst[_node_key(n)] for n in src_nodes])
+        return dst_nodes
+
+    def _merge_contributions(self, dst_db, src_db_l, dst_nodes):
+        """Copy which test hit which bin, renumbering both."""
+        from covsight.core.ncdb.dfs_util import (
+            local_bin_indices, scope_bin_bases)
+
+        def _flat_index(bases, local, scope, pos):
+            if id(scope) not in local:
+                local[id(scope)] = local_bin_indices(scope)
+            return bases[id(scope)] + local[id(scope)][pos]
+
+        node_index = {id(n): i for i, n in enumerate(
+            dst_db.historyNodes(HistoryNodeKind.ALL))}
+        # The numbering is cached on the database, and the caller may still
+        # add scopes to this one: drop it before and after.
+        dst_db._dfs_scope_cache = dst_db._scope_bin_base_cache = None
+        dst_bases, dst_local = scope_bin_bases(dst_db), {}
+        for i, moves in self._item_moves.items():
+            src_bases, src_local = scope_bin_bases(src_db_l[i]), {}
+            bin_map = {
+                _flat_index(src_bases, src_local, src, src_pos):
+                _flat_index(dst_bases, dst_local, dst, dst_pos)
+                for src, src_pos, dst, dst_pos in moves}
+            for hist_idx, bins in src_db_l[i]._per_test_data.items():
+                # A test or bin the source does not have can't be carried.
+                if not 0 <= hist_idx < len(dst_nodes[i]):
+                    continue
+                dst_idx = node_index[id(dst_nodes[i][hist_idx])]
+                for bin_idx, count in bins.items():
+                    if bin_idx in bin_map:
+                        dst_db.record_test_association(
+                            dst_idx, bin_map[bin_idx], count)
+        dst_db._dfs_scope_cache = dst_db._scope_bin_base_cache = None
 
     @staticmethod
     def _copy_history_fields(dst_hn, src_hn):

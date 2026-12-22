@@ -21,6 +21,8 @@ db.record_test_association() to populate db._per_test_data.
 
 import io
 
+from covsight.core.api import HistoryNodeKind
+
 from .constants import MEMBER_CONTRIB_DIR
 from .varint import encode_varint, decode_varint
 
@@ -34,10 +36,14 @@ class ContribWriter:
         Returns an empty dict when no per-test data is present.
         """
         per_test = getattr(db, '_per_test_data', {})
+        if not per_test:
+            return {}
+        written_idx = self._written_indices(db)
         members = {}
         for hist_idx, bin_counts in per_test.items():
             if not bin_counts:
                 continue
+            hist_idx = written_idx.get(hist_idx, hist_idx)
             sorted_entries = sorted(bin_counts.items())  # ascending bin_index
             buf = io.BytesIO()
             buf.write(encode_varint(len(sorted_entries)))
@@ -48,6 +54,18 @@ class ContribWriter:
                 prev_bin = bin_idx
             members[f"{MEMBER_CONTRIB_DIR}{hist_idx}.bin"] = buf.getvalue()
         return members
+
+    @staticmethod
+    def _written_indices(db) -> dict:
+        """Map a history index in *db* to its index in the written history.
+
+        In memory nodes are numbered as created; ``NcdbWriter`` writes all
+        TEST nodes and then all MERGE nodes.
+        """
+        nodes = list(db.historyNodes(HistoryNodeKind.ALL))
+        written = [i for kind in (HistoryNodeKind.TEST, HistoryNodeKind.MERGE)
+                   for i, n in enumerate(nodes) if n.getKind() == kind]
+        return {old: new for new, old in enumerate(written)}
 
 
 class ContribReader:

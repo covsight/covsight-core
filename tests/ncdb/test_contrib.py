@@ -202,6 +202,21 @@ def test_ncdb_round_trip_with_contrib():
     assert db2._per_test_data[1] == {1: 2}
 
 
+def test_ncdb_round_trip_test_after_merge_node():
+    """The file lists TEST nodes before MERGE nodes; contributions follow."""
+    db = _make_db()
+    db.createHistoryNode(None, "merge", None, HistoryNodeKind.MERGE)   # 2
+    db.createHistoryNode(None, "test_c", None, HistoryNodeKind.TEST)   # 3
+    db.record_test_association(2, 1, 7)
+    db.record_test_association(3, 0, 5)
+
+    db2 = _write_read(db)
+
+    names = [n.getLogicalName() for n in db2.historyNodes(HistoryNodeKind.ALL)]
+    assert {names[i]: bins for i, bins in db2._per_test_data.items()} == {
+        "merge": {1: 7}, "test_c": {0: 5}}
+
+
 def test_ncdb_round_trip_api_after_read():
     db = _make_db()
     db.record_test_association(0, 0, 5)

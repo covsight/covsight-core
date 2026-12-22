@@ -79,6 +79,18 @@ def scope_bin_names(scope) -> list:
     return [ci.getName() for ci in scope.coverItems(CoverTypeT.ALL)]
 
 
+def local_bin_indices(scope) -> list:
+    """Local bin index of each cover item of *scope*, in ``coverItems()`` order.
+
+    The two orders differ only for a toggle pair (see :func:`scope_bin_names`).
+    """
+    items = list(scope.coverItems(CoverTypeT.ALL))
+    if _is_toggle_pair(scope):
+        names = scope_bin_names(scope)
+        return [names.index(ci.getName()) for ci in items]
+    return list(range(len(items)))
+
+
 def scope_bin_count(scope) -> int:
     """Number of flat bins *scope* itself contributes (excluding children)."""
     if _is_toggle_pair(scope):

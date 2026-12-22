@@ -10,6 +10,9 @@ from covsight.core.ncdb.ncdb_writer import NcdbWriter
 from covsight.core.ncdb.ncdb_reader import NcdbReader
 from covsight.core.ncdb.ncdb_merger import NcdbMerger
 from covsight.core.ncdb.manifest import Manifest
+from covsight.core.ncdb.constants import TOGGLE_BIN_0_TO_1, TOGGLE_BIN_1_TO_0
+from covsight.core.ncdb.dfs_util import (
+    scope_bin_base, scope_bin_names, total_bin_count)
 from covsight.core.api import CoverTypeT
 from covsight.core.api import ScopeTypeT
 from covsight.core.api import HistoryNodeKind
@@ -319,6 +322,105 @@ def test_cross_schema_merge_lists_each_test_once(tmp_path):
     assert tests[0].getAttributes() == {"block": "dma"}
     assert tests[1].getTestStatus() == TestStatusT.OK
     assert len(list(merged.historyNodes(HistoryNodeKind.MERGE))) == 1
+
+
+def _contributions(db):
+    """``{test name: {bin path: count}}``, a bin path being its scopes, name
+    and cover type: comparable between databases that number bins differently."""
+    paths = {}
+
+    def _walk(scope, prefix):
+        prefix = prefix + (scope.getScopeName(),)
+        types = {ci.getName(): int(ci.getCoverData().type)
+                 for ci in scope.coverItems(CoverTypeT.ALL)}
+        base = scope_bin_base(db, scope)
+        for i, name in enumerate(scope_bin_names(scope)):
+            paths[base + i] = prefix + (name, types[name])
+        for child in scope.scopes(ScopeTypeT.ALL):
+            _walk(child, prefix)
+
+    for top in db.scopes(ScopeTypeT.ALL):
+        _walk(top, ())
+    names = [n.getLogicalName() for n in db.historyNodes(HistoryNodeKind.ALL)]
+    return {names[h]: {paths[b]: c for b, c in bins.items()}
+            for h, bins in db._per_test_data.items()}
+
+
+def _record_all(db, history_idx, scale):
+    """Give the test a different count for every bin of *db*."""
+    for i in range(total_bin_count(db)):
+        db.record_test_association(history_idx, i, scale + i)
+
+
+def _merge_files(tmp_path, *dbs):
+    paths = []
+    for i, db in enumerate(dbs):
+        paths.append(str(tmp_path / f"src{i}.cdb"))
+        _write_ncdb(db, paths[-1])
+    target = str(tmp_path / "merged.cdb")
+    NcdbMerger().merge(paths, target)
+    return NcdbReader().read(target)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_cross_schema_merge_keeps_contributions(tmp_path, swap):
+    """Each test still hits the same bins, by path, after bins renumber."""
+    db_a = _make_db_with_scope("shared", 3, "test_a")
+    db_b = _make_db_with_scope("other", 2, "test_b")
+    # "shared" again, with more bins and in another order, after "other"
+    du = db_b.createScope("shared", None, 1, SourceT.SV, ScopeTypeT.DU_MODULE, 0)
+    inst = db_b.createInstance("shared", None, 1, SourceT.SV,
+                               ScopeTypeT.INSTANCE, du, 0)
+    blk = inst.createScope("blk", None, 1, SourceT.SV, ScopeTypeT.BLOCK, 0)
+    for name in ("stmt_4", "stmt_2", "stmt_0"):
+        blk.createNextCover(name, CoverData(CoverTypeT.STMTBIN, 0), None)
+    _record_all(db_a, 0, 10)
+    _record_all(db_b, 0, 100)
+    expected = {**_contributions(db_a), **_contributions(db_b)}
+    assert [len(expected[t]) for t in ("test_a", "test_b")] == [3, 5]
+
+    dbs = [db_b, db_a] if swap else [db_a, db_b]
+    assert _contributions(_merge_files(tmp_path, *dbs)) == expected
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_cross_schema_merge_contributions_after_merge_node(tmp_path, swap):
+    """A source that is itself a merge has a MERGE node before later tests."""
+    db_a = _make_db_with_scope("module_A", 3, "test_a")
+    db_a.createHistoryNode(None, "earlier_merge", None, HistoryNodeKind.MERGE)
+    db_a.createHistoryNode(None, "test_a2", None, HistoryNodeKind.TEST)
+    db_b = _make_db_with_scope("module_B", 4, "test_b")
+    _record_all(db_a, 0, 10)
+    _record_all(db_a, 2, 20)
+    _record_all(db_b, 0, 100)
+    expected = {**_contributions(db_a), **_contributions(db_b)}
+    assert set(expected) == {"test_a", "test_a2", "test_b"}
+
+    dbs = [db_b, db_a] if swap else [db_a, db_b]
+    assert _contributions(_merge_files(tmp_path, *dbs)) == expected
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_cross_schema_merge_contributions_of_toggle_pairs(tmp_path, swap):
+    """Toggle pairs are numbered 0->1 first, whatever order they are made in,
+    and a lone toggle bin can become half of a pair."""
+    def _make(bins, test):
+        db = _make_db_with_scope("top", 1, test)
+        inst = next(s for s in db.scopes(ScopeTypeT.ALL)
+                    if s.getScopeType() == ScopeTypeT.INSTANCE)
+        sig = inst.createScope("sig", None, 1, SourceT.SV, ScopeTypeT.BRANCH, 0)
+        for name in bins:
+            sig.createNextCover(name, CoverData(CoverTypeT.TOGGLEBIN, 0), None)
+        return db
+
+    db_a = _make([TOGGLE_BIN_1_TO_0, TOGGLE_BIN_0_TO_1], "test_a")
+    db_b = _make([TOGGLE_BIN_1_TO_0], "test_b")
+    _record_all(db_a, 0, 10)
+    _record_all(db_b, 0, 100)
+    expected = {**_contributions(db_a), **_contributions(db_b)}
+
+    dbs = [db_b, db_a] if swap else [db_a, db_b]
+    assert _contributions(_merge_files(tmp_path, *dbs)) == expected
 
 
 # ── Idempotency: merge of single source ──────────────────────────────────
