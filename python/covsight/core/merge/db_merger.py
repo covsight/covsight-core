@@ -13,6 +13,7 @@ from covsight.core.api import ScopeTypeT
 from covsight.core.api import SourceInfo
 from covsight.core.api import SourceT
 from covsight.core.api import UCIS
+from covsight.core.api.unimpl_error import UnimplError
 
 _ALL = 0xFFFFFFFFFFFFFFFF
 
@@ -31,6 +32,13 @@ _TOGGLE_META = (
     ("getToggleMetric", "setToggleMetric"), ("getToggleType", "setToggleType"),
     ("getToggleDir", "setToggleDir"), ("getNumBits", "setNumBits"),
 )
+
+#: History-node fields copied from each source node.
+_HISTORY_FIELDS = tuple(("get" + f, "set" + f) for f in (
+    "TestStatus", "SimTime", "TimeUnit", "RunCwd", "CpuTime", "Seed", "Cmd",
+    "Args", "Compulsory", "Date", "UserName", "Cost", "ToolCategory",
+    "VendorId", "VendorTool", "VendorToolVersion", "SameTests", "Comment",
+))
 
 
 class DbMerger(object):
@@ -240,30 +248,19 @@ class DbMerger(object):
                     src_hn.getKind()
                 )
                 src_to_dst[_node_key(src_hn)] = dst_hn
-                dst_hn.setTestStatus(src_hn.getTestStatus())
-                if src_hn.getSimTime() is not None:
-                    dst_hn.setSimTime(src_hn.getSimTime())
-                if src_hn.getTimeUnit() is not None:
-                    dst_hn.setTimeUnit(src_hn.getTimeUnit())
-                if src_hn.getRunCwd() is not None:
-                    dst_hn.setRunCwd(src_hn.getRunCwd())
-                if src_hn.getCpuTime() is not None:
-                    dst_hn.setCpuTime(src_hn.getCpuTime())
-                if src_hn.getSeed() is not None:
-                    dst_hn.setSeed(src_hn.getSeed())
-                if src_hn.getCmd() is not None:
-                    dst_hn.setCmd(src_hn.getCmd())
-                if src_hn.getDate() is not None:
-                    dst_hn.setDate(src_hn.getDate())
-                if src_hn.getUserName() is not None:
-                    dst_hn.setUserName(src_hn.getUserName())
-                if src_hn.getToolCategory() is not None:
-                    dst_hn.setToolCategory(src_hn.getToolCategory())
-                if src_hn.getVendorId() is not None:
-                    dst_hn.setVendorId(src_hn.getVendorId())
-                if src_hn.getVendorTool() is not None:
-                    dst_hn.setVendorTool(src_hn.getVendorTool())
-                if src_hn.getVendorToolVersion() is not None:
-                    dst_hn.setVendorToolVersion(src_hn.getVendorToolVersion())
-                if src_hn.getComment() is not None:
-                    dst_hn.setComment(src_hn.getComment())
+                self._copy_history_fields(dst_hn, src_hn)
+
+    @staticmethod
+    def _copy_history_fields(dst_hn, src_hn):
+        for getter, setter in _HISTORY_FIELDS:
+            try:
+                value = getattr(src_hn, getter)()
+                if value is not None:
+                    getattr(dst_hn, setter)(value)
+            except UnimplError:
+                pass  # not every backend stores every field
+        try:
+            for key, value in src_hn.getAttributes().items():
+                dst_hn.setAttribute(key, value)
+        except UnimplError:
+            pass

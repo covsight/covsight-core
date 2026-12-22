@@ -13,6 +13,7 @@ from covsight.core.ncdb.manifest import Manifest
 from covsight.core.api import CoverTypeT
 from covsight.core.api import ScopeTypeT
 from covsight.core.api import HistoryNodeKind
+from covsight.core.api import TestStatusT
 from covsight.core.mem.mem_ucis import MemUCIS
 from covsight.core.api import SourceT
 from covsight.core.api import CoverData
@@ -285,6 +286,39 @@ def test_cross_schema_merge_union():
 
         # module_A has 3 bins, module_B has 4 bins; union must have at least 7
         assert _count_all(merged_db) >= 7
+
+
+_HISTORY_VALUES = {
+    "TestStatus": TestStatusT.ERROR, "SimTime": 12.5, "TimeUnit": "ns",
+    "RunCwd": "/run", "CpuTime": 3.5, "Seed": "42", "Cmd": "sim",
+    "Args": "+a +b", "Compulsory": "1", "Date": 1700000000,
+    "UserName": "user", "Cost": 7, "ToolCategory": "UCIS:Simulator",
+    "VendorId": "vid", "VendorTool": "vtool", "VendorToolVersion": "1.2",
+    "SameTests": 2, "Comment": "a comment",
+}
+
+
+def test_cross_schema_merge_lists_each_test_once(tmp_path):
+    """Every source test appears once, with all its fields and attributes."""
+    db_a = _make_db_with_scope("module_A", 3, "test_a")
+    node = next(iter(db_a.historyNodes(HistoryNodeKind.TEST)))
+    for field, value in _HISTORY_VALUES.items():
+        getattr(node, "set" + field)(value)
+    node.setAttribute("block", "dma")
+    pa, pb, pm = (str(tmp_path / n) for n in ("a.cdb", "b.cdb", "m.cdb"))
+    _write_ncdb(db_a, pa)
+    _write_ncdb(_make_db_with_scope("module_B", 4, "test_b"), pb)
+
+    NcdbMerger().merge([pa, pb], pm)
+
+    merged = NcdbReader().read(pm)
+    tests = list(merged.historyNodes(HistoryNodeKind.TEST))
+    assert [t.getLogicalName() for t in tests] == ["test_a", "test_b"]
+    assert {f: getattr(tests[0], "get" + f)()
+            for f in _HISTORY_VALUES} == _HISTORY_VALUES
+    assert tests[0].getAttributes() == {"block": "dma"}
+    assert tests[1].getTestStatus() == TestStatusT.OK
+    assert len(list(merged.historyNodes(HistoryNodeKind.MERGE))) == 1
 
 
 # ── Idempotency: merge of single source ──────────────────────────────────

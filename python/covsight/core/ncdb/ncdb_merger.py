@@ -364,24 +364,8 @@ class NcdbMerger:
         dbs = [NcdbReader().read(s) for s in sources]
         out_db = MemUCIS()
 
-        # Collect all history from sources for the output
-        all_history_nodes = []
-        for db in dbs:
-            try:
-                all_history_nodes.extend(
-                    list(db.historyNodes(HistoryNodeKind.TEST)) +
-                    list(db.historyNodes(HistoryNodeKind.MERGE))
-                )
-            except Exception:
-                all_history_nodes.extend(list(db.historyNodes(HistoryNodeKind.TEST)))
-
+        # Copies the history nodes too
         DbMerger().merge(out_db, dbs)
-
-        # Re-add history nodes to out_db
-        for node in all_history_nodes:
-            hn = out_db.createHistoryNode(
-                None, node.getLogicalName(), node.getPhysicalName(), node.getKind())
-            hn.setTestStatus(node.getTestStatus())
 
         # Add MERGE node
         merge_node = self._make_merge_node(target, sources)
