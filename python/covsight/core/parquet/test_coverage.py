@@ -10,7 +10,7 @@ a whole regression, not just within one run.
 """
 
 from covsight.core.mem.mem_test_coverage import (
-    CoverItemTestInfo, TestCoverageInfo,
+    CoverItemTestInfo, TestCoverageInfo, all_test_contributions,
 )
 
 
@@ -111,10 +111,5 @@ class ParquetTestCoverage:
         )
 
     def get_all_test_contributions(self):
-        results = []
-        for hist_idx in self._index():
-            info = self.get_test_contribution(hist_idx)
-            if info and info.total_items > 0:
-                results.append(info)
-        results.sort(key=lambda x: x.total_items, reverse=True)
-        return results
+        return all_test_contributions(
+            self._index(), self._history_name, self._total_bins())

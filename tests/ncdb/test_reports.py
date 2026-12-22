@@ -4,6 +4,13 @@ import json
 import pytest
 from unittest.mock import MagicMock
 
+from covsight.core.api import (
+    CoverData, CoverTypeT, HistoryNodeKind, ScopeTypeT, SourceT,
+)
+from covsight.core.mem.mem_ucis import MemUCIS
+from covsight.core.ncdb.ncdb_reader import NcdbReader
+from covsight.core.ncdb.ncdb_ucis import NcdbUCIS
+from covsight.core.ncdb.ncdb_writer import NcdbWriter
 from covsight.core.ncdb.testplan import Testplan, Testpoint
 from covsight.core.ncdb.testplan_closure import TPStatus, TestpointResult
 from covsight.core.ncdb.reports import (
@@ -376,51 +383,69 @@ class TestReportUnexercisedCovergroups:
 # Report I — coverage contribution
 # ---------------------------------------------------------------------------
 
+def _db_with_hits(hits):
+    """A database of four bins, and ``{test: {bin index: count}}`` in it."""
+    db = MemUCIS()
+    du = db.createScope("top", None, 1, SourceT.SV, ScopeTypeT.DU_MODULE, 0)
+    inst = db.createInstance("top", None, 1, SourceT.SV, ScopeTypeT.INSTANCE,
+                             du, 0)
+    block = inst.createScope("block", None, 1, SourceT.SV, ScopeTypeT.BLOCK, 0)
+    for i in range(4):
+        data = CoverData(CoverTypeT.STMTBIN, 0)
+        data.data = sum(bins.get(i, 0) for bins in hits.values())
+        block.createNextCover("stmt_%d" % i, data, None)
+    for h, (test, bins) in enumerate(hits.items()):
+        db.createHistoryNode(None, test, None, HistoryNodeKind.TEST)
+        for i, count in bins.items():
+            db.record_test_association(h, i, count)
+    return db
+
+
 class TestReportCoverageContribution:
-    def test_returns_dataclass_empty_on_no_data(self):
-        db = MagicMock()
-        db.get_test_coverage_api.return_value = []
-        report = report_coverage_contribution(db)
-        assert isinstance(report, CoverageContribution)
-        assert report.rows == []
+    HITS = {"t1": {0: 5}, "t2": {0: 1, 1: 2, 2: 3}, "t3": {}}
+    ROWS = [("t2", 2, 6), ("t1", 0, 5)]     # t3 hit nothing
 
-    def test_rows_sorted_by_unique_desc(self):
-        db = MagicMock()
-        db.get_test_coverage_api.return_value = [
-            {"test": "t1", "unique_bins": 10, "total_hits": 20, "total_bins": 100},
-            {"test": "t2", "unique_bins": 50, "total_hits": 80, "total_bins": 100},
-            {"test": "t3", "unique_bins": 30, "total_hits": 40, "total_bins": 100},
-        ]
-        report = report_coverage_contribution(db)
-        names = [r[0] for r in report.rows]
-        assert names == ["t2", "t3", "t1"]
-
-    def test_to_json_valid(self):
-        db = MagicMock()
-        db.get_test_coverage_api.return_value = [
-            {"test": "t1", "unique_bins": 5, "total_hits": 10, "total_bins": 50},
-        ]
-        report = report_coverage_contribution(db)
-        d = json.loads(report.to_json())
-        assert d["rows"][0]["test"] == "t1"
-
-    def test_format_no_data_message(self):
-        db = MagicMock()
-        db.get_test_coverage_api.return_value = []
-        report = report_coverage_contribution(db)
+    def test_no_hits_recorded(self):
+        report = report_coverage_contribution(_db_with_hits({"t1": {}}))
+        assert report == CoverageContribution(rows=[], total_bins=4)
         text = format_coverage_contribution(report)
         assert "no contribution data" in text.lower()
 
-    def test_format_renders_table(self):
+    def test_rows_sorted_by_unique_desc(self):
+        report = report_coverage_contribution(_db_with_hits(self.HITS))
+        assert report == CoverageContribution(rows=self.ROWS, total_bins=4)
+
+    def test_file(self, tmp_path):
+        """Also when the file is opened lazily and nothing was read yet."""
+        path = str(tmp_path / "hits.cdb")
+        NcdbWriter().write(_db_with_hits(self.HITS), path)
+        for db in (NcdbReader().read(path), NcdbUCIS(path)):
+            report = report_coverage_contribution(db)
+            assert report == CoverageContribution(rows=self.ROWS, total_bins=4)
+
+    def test_one_test_agrees_with_all(self):
+        api = _db_with_hits(self.HITS).get_test_coverage_api()
+        assert api.get_all_test_contributions() == [
+            api.get_test_contribution(h) for h in (1, 0)]
+
+    def test_errors_are_not_hidden(self):
         db = MagicMock()
-        db.get_test_coverage_api.return_value = [
-            {"test": "uart_smoke", "unique_bins": 42, "total_hits": 100,
-             "total_bins": 200},
-        ]
-        report = report_coverage_contribution(db)
-        text = format_coverage_contribution(report)
-        assert "uart_smoke" in text
-        assert "42" in text
+        db.get_test_coverage_api.side_effect = RuntimeError("broken")
+        with pytest.raises(RuntimeError):
+            report_coverage_contribution(db)
+
+    def test_to_json_valid(self):
+        report = report_coverage_contribution(_db_with_hits(self.HITS))
+        assert json.loads(report.to_json()) == {
+            "total_bins": 4,
+            "rows": [{"test": "t2", "unique_bins": 2, "total_hits": 6},
+                     {"test": "t1", "unique_bins": 0, "total_hits": 5}]}
+
+    def test_format_renders_table(self):
+        text = format_coverage_contribution(
+            report_coverage_contribution(_db_with_hits(self.HITS)))
+        assert [line.split() for line in text.splitlines()[2:4]] == [
+            ["t2", "2", "6"], ["t1", "0", "5"]]
 
 
 # ---------------------------------------------------------------------------

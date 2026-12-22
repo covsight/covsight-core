@@ -835,7 +835,7 @@ class CoverageContribution:
     Args:
         rows: List of (test_name, unique_bins, total_hits) sorted by
             unique_bins descending.
-        total_bins: Total covered bins in the database.
+        total_bins: Total bins in the database, covered or not.
     """
     rows: List[Tuple[str, int, int]]
     total_bins: int
@@ -852,31 +852,20 @@ class CoverageContribution:
 
 
 def report_coverage_contribution(db) -> CoverageContribution:
-    """Report per-test unique coverage bin contribution from v2 contrib data.
+    """Report how many bins only one test hit, and each test's total hits.
 
     Args:
-        db: An open :class:`~ucis.ncdb.ncdb_ucis.NcdbUCIS` instance.
+        db: A database with per-test hits (``contrib/`` in a ``.cdb``), from
+            any backend that has ``get_test_coverage_api()``.
 
     Returns:
-        :class:`CoverageContribution`.
+        :class:`CoverageContribution`; without per-test hits, it has no rows.
     """
-    rows: List[Tuple[str, int, int]] = []
-    total_bins = 0
-
-    try:
-        contrib_data = db.get_test_coverage_api()
-        if contrib_data:
-            for item in contrib_data:
-                test_name = item.get("test", "")
-                unique = item.get("unique_bins", 0)
-                hits = item.get("total_hits", 0)
-                rows.append((test_name, unique, hits))
-                total_bins = max(total_bins, item.get("total_bins", 0))
-    except Exception:
-        pass
-
+    api = db.get_test_coverage_api()
+    rows = [(info.test_name, info.unique_items, info.total_contribution)
+            for info in api.get_all_test_contributions()]
     rows.sort(key=lambda x: x[1], reverse=True)
-    return CoverageContribution(rows=rows, total_bins=total_bins)
+    return CoverageContribution(rows=rows, total_bins=api._total_bins())
 
 
 def format_coverage_contribution(report: CoverageContribution) -> str:
@@ -889,7 +878,7 @@ def format_coverage_contribution(report: CoverageContribution) -> str:
         Human-readable multiline string.
     """
     if not report.rows:
-        return "(no contribution data available — v2 history required)"
+        return "(no contribution data available: no per-test hits in this database)"
 
     col_name = max((len(r[0]) for r in report.rows), default=10) + 2
     lines: List[str] = []

@@ -6,6 +6,7 @@ backend identically.  Operates on MemUCIS._per_test_data which maps
 history_idx → {bin_index → count}.
 """
 
+from collections import Counter
 from typing import List, Optional, Tuple
 from dataclasses import dataclass, field
 
@@ -29,6 +30,30 @@ class CoverItemTestInfo:
     bin_index: int
     total_hits: int
     tests: List[Tuple[int, str, int]] = field(default_factory=list)  # (history_idx, name, count)
+
+
+def all_test_contributions(per_test, name_of, total_bins) -> List[TestCoverageInfo]:
+    """Metrics of every test in *per_test* (``{history_idx: {bin: count}}``),
+    most bins first.  One pass over the hits, however many tests there are."""
+    tests_per_bin = Counter()
+    for bin_counts in per_test.values():
+        tests_per_bin.update(bin_counts.keys())
+    results = []
+    for hist_idx, bin_counts in per_test.items():
+        name = name_of(hist_idx)
+        if name is None or not bin_counts:
+            continue
+        results.append(TestCoverageInfo(
+            history_idx=hist_idx,
+            test_name=name,
+            total_items=len(bin_counts),
+            unique_items=sum(tests_per_bin[b] == 1 for b in bin_counts),
+            total_contribution=sum(bin_counts.values()),
+            coverage_percent=(len(bin_counts) / total_bins * 100)
+            if total_bins > 0 else 0.0,
+        ))
+    results.sort(key=lambda x: x.total_items, reverse=True)
+    return results
 
 
 class MemTestCoverage:
@@ -116,10 +141,5 @@ class MemTestCoverage:
 
     def get_all_test_contributions(self) -> List[TestCoverageInfo]:
         """Return contribution metrics for all tests, sorted by total items (desc)."""
-        results = []
-        for hist_idx in self._db._per_test_data:
-            info = self.get_test_contribution(hist_idx)
-            if info and info.total_items > 0:
-                results.append(info)
-        results.sort(key=lambda x: x.total_items, reverse=True)
-        return results
+        return all_test_contributions(
+            self._db._per_test_data, self._history_name, self._total_bins())

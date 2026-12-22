@@ -522,6 +522,10 @@ class NcdbUCIS(MemUCIS):
         self._ensure_scopes()
         return super().createInstance(*args, **kwargs)
 
+    def get_test_coverage_api(self):
+        self.preload()      # it reads the per-test hits and names directly
+        return super().get_test_coverage_api()
+
     # ── Internal loading helpers ───────────────────────────────────────
 
     def _read_zip(self) -> None:
