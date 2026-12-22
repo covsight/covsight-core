@@ -98,7 +98,7 @@ optional (O).
      - Design-unit index, and the design unit of each instance.
    * - ``contrib/``
      - O
-     - Directory of per-test contribution records (one file per test).
+     - How often each test hit each bin (one file per test).
    * - ``testplan.json``
      - O
      - Testplan structure imported from an external file.
@@ -418,6 +418,40 @@ Each file is a sequence of ``(path_string, payload)`` pairs where
 
 -----
 
+.. _ncdb-contrib:
+
+contrib/
+========
+
+How often each test hit each bin.  ``counts.bin`` holds the totals; these
+members say where they came from, so after a merge one can still ask which run
+hit a bin.  There is one member per test that has such data, named
+``contrib/<n>.bin``, where ``<n>`` is the test's position in ``history.json``,
+counting from zero.  A test without a member either hit nothing or came
+without per-test data; the file does not say which.
+
+Layout, with all numbers as :ref:`varints <ncdb-varint>`:
+
+.. code-block:: text
+
+   num_entries
+   for each entry, in ascending bin order:
+       bin index minus the previous entry's bin index (the first: minus 0)
+       count
+
+The bin index is the bin's position in ``counts.bin``.  Bins the test did not
+hit are left out.
+
+Merging renumbers tests and bins, and keeps every test's own counts.  Where
+all inputs have per-test data, they add up to the merged count of each bin.  A
+bin's goal (``at_least``) applies to that sum: a bin that needs 3 hits is
+covered by two runs that hit it once and twice, though neither covers it alone.
+
+pssc writes this data, and so does the Verilator import; see
+:doc:`verilator`.
+
+-----
+
 History Format v2
 =================
 
@@ -489,6 +523,8 @@ nibbles:
        - ``WAS_SQUASHED`` — run was deduplicated into an earlier run.
 
 -----
+
+.. _ncdb-varint:
 
 Varint Encoding
 ===============
@@ -742,8 +778,9 @@ Reading the table
 .. important::
 
    **The size ratio is conditional on per-test contribution data.** The table
-   above is measured on databases with no per-test contributions, because a
-   Verilator ``coverage.dat`` carries none. Adding them changes the answer:
+   above is measured on databases with no per-test contributions. (The Verilator
+   import has recorded them by default since 0.2.4; see :doc:`verilator`.)
+   Adding them changes the answer:
 
    .. list-table::
       :header-rows: 1

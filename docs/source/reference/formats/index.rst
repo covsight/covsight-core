@@ -7,3 +7,4 @@ File Formats
    ncdb
    parquet-mapping
    testplan
+   verilator
