@@ -44,6 +44,7 @@ where = ["python"]
 
 [tool.setuptools.package-data]
 "covsight.core.schema" = ["*.json", "*.yaml", "*.schema", "*.xsd"]
+"covsight.core.testdata" = ["*.cdb", "README.md"]
 
 [tool.setuptools_scm]
 root = "."
