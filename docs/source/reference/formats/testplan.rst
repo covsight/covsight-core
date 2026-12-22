@@ -135,7 +135,15 @@ it.
      - Person responsible for this testpoint.
    * - ``priority``
      -
-     - ``"high"``, ``"medium"``, or ``"low"``.
+     - Any short label, such as ``high`` or ``P1`` (at most 32 characters).
+   * - ``must_fail_tests``
+     -
+     - Tests that show a known bug, so they are expected to fail.  Written
+       like ``tests``.  *New in 0.3.*
+   * - ``deferred``
+     -
+     - Why this row is put off, for example ``"needs the second port"``.
+       *New in 0.3.*
    * - ``weight``
      -
      - Positive integer; relative weight for weighted coverage scoring.
@@ -196,8 +204,20 @@ database.
      - type: assertion
        path: "top.chk.assert_overflow"
 
-**Valid types**: ``covergroup``, ``coverpoint``, ``cross``, ``assertion``,
-``expression``, ``toggle``, ``line``, ``branch``, ``functional``.
+**Valid types**: ``covergroup``, ``coverpoint``, ``cross``, ``bin``,
+``assertion``, ``expression``, ``toggle``, ``line``, ``branch``,
+``functional``.  A ``bin`` is named ``covergroup.coverpoint.bin``
+(*new in 0.3*).
+
+A binding can be put off, with the reason.  It then does not count against
+the row, and the name need not exist in the database yet (*new in 0.3*):
+
+.. code-block:: yaml
+
+   coverage:
+     - type: covergroup
+       path: cg_second_port
+       deferred: "needs the second port"
 
 The ``path`` field uses the same dotted-scope hierarchy as the underlying
 coverage database.  Glob wildcards (``*``, ``?``) are supported and expanded
@@ -305,7 +325,7 @@ Validating a testplan dict
        for e in errors:
            print("ERROR:", e)
 
-Requires ``pip install 'covsight-core[validate]'``.
+It needs no extra package.
 
 Computing closure
 -----------------

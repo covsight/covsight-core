@@ -39,21 +39,25 @@ class CoverageBinding:
     """Explicit link from a testpoint to a coverage object in the database.
 
     Args:
-        type: One of ``covergroup``, ``coverpoint``, ``cross``,
+        type: One of ``covergroup``, ``coverpoint``, ``cross``, ``bin``,
               ``assertion``, ``expression``, ``toggle``, ``line``,
               ``branch``, ``functional``.
         path: Dotted hierarchical path in the coverage DB (UCIS scope
               hierarchy).  Glob patterns ``*`` and ``**`` are accepted
               for bulk binding.
+              A single bin is ``covergroup.coverpoint.bin``.
         desc: Optional human-readable description of this binding.
+        deferred: Why this coverage is not expected yet.  Empty means it is
+              expected.  A deferred name need not exist in the database.
     """
-    type: str        # see COVERAGE_BINDING_TYPES
+    type: str        # see TYPES
     path: str        # hierarchical path; globs allowed
     desc: str = ""
+    deferred: str = ""
 
     #: All recognised coverage binding type strings.
     TYPES = frozenset({
-        "covergroup", "coverpoint", "cross", "assertion",
+        "covergroup", "coverpoint", "cross", "bin", "assertion",
         "expression", "toggle", "line", "branch", "functional",
     })
 
@@ -111,9 +115,12 @@ class Testpoint:
         requirements:    Links to external requirement items.
         coverage:        Explicit links to coverage objects in the DB.
         owner:           Person or team responsible for this testpoint.
-        priority:        ``"high"``, ``"medium"``, or ``"low"``.
+        priority:        Any short label (``"high"``, ``"P1"``, ...).
         weight:          Relative importance (positive integer, default 1).
         custom:          Opaque user-defined extensions.
+        must_fail_tests: Tests that show a known bug, so they are expected to
+                         fail.  One that passes is a problem.
+        deferred:        Why this row is put off.  Empty means it is not.
     """
     name:            str
     stage:           str = ""
@@ -128,6 +135,8 @@ class Testpoint:
     priority:        str = ""
     weight:          int = 1
     custom:          Dict = field(default_factory=dict)
+    must_fail_tests: List[str] = field(default_factory=list)
+    deferred:        str = ""
 
 
 @dataclass
@@ -157,7 +166,7 @@ class Goal:
         title:      Human-readable short title.
         desc:       Markdown description.
         owner:      Person or team responsible.
-        priority:   ``"high"``, ``"medium"``, or ``"low"``.
+        priority:   Any short label (``"high"``, ``"P1"``, ...).
         status:     ``"planned"``, ``"in_progress"``, ``"complete"``, or
                     ``"waived"``.
         tags:       Free-form labels.
@@ -191,8 +200,20 @@ def _req_from_dict(d: dict) -> RequirementLink:
     )
 
 
+def _deferral(value) -> str:
+    """The reason of a ``deferred`` entry; a bare ``true`` gives none."""
+    if value is True:
+        return "no reason given"
+    return str(value) if value else ""
+
+
+# Fields added after 0.2 are written only when set, so that a plan which does
+# not use them still reads, and validates, in older versions.
 def _binding_to_dict(b: CoverageBinding) -> dict:
-    return {"type": b.type, "path": b.path, "desc": b.desc}
+    d = {"type": b.type, "path": b.path, "desc": b.desc}
+    if b.deferred:
+        d["deferred"] = b.deferred
+    return d
 
 
 def _binding_from_dict(d: dict) -> CoverageBinding:
@@ -200,6 +221,7 @@ def _binding_from_dict(d: dict) -> CoverageBinding:
         type=d.get("type", "functional"),
         path=d.get("path", ""),
         desc=d.get("desc", ""),
+        deferred=_deferral(d.get("deferred")),
     )
 
 
@@ -234,7 +256,7 @@ def _cg_from_dict(d: dict) -> CovergroupEntry:
 
 
 def _tp_to_dict(tp: Testpoint) -> dict:
-    return {
+    d = {
         "name":            tp.name,
         "stage":           tp.stage,
         "desc":            tp.desc,
@@ -249,6 +271,11 @@ def _tp_to_dict(tp: Testpoint) -> dict:
         "weight":          tp.weight,
         "custom":          tp.custom,
     }
+    if tp.must_fail_tests:
+        d["must_fail_tests"] = tp.must_fail_tests
+    if tp.deferred:
+        d["deferred"] = tp.deferred
+    return d
 
 
 def _tp_from_dict(d: dict) -> Testpoint:
@@ -266,6 +293,8 @@ def _tp_from_dict(d: dict) -> Testpoint:
         priority=d.get("priority", ""),
         weight=d.get("weight", 1),
         custom=d.get("custom", {}),
+        must_fail_tests=d.get("must_fail_tests", []),
+        deferred=_deferral(d.get("deferred")),
     )
 
 

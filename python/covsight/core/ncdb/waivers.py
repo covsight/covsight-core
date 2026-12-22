@@ -36,6 +36,9 @@ class Waiver:
         expires_at:    ISO-8601 UTC timestamp after which this waiver expires.
                        Empty string means "never expires".
         status:        ``"active"`` | ``"expired"`` | ``"revoked"``.
+        kind:          ``"waived"`` (the default): the bin could be hit, and
+                       someone accepted that it is not.  ``"infeasible"``: it
+                       cannot be hit; ``rationale`` says why.
     """
     id:            str
     scope_pattern: str
@@ -45,6 +48,15 @@ class Waiver:
     approved_at:   str = ""
     expires_at:    str = ""
     status:        str = "active"
+    kind:          str = "waived"
+
+    #: The recognised values of ``kind``.
+    KINDS = ("waived", "infeasible")
+
+    def __post_init__(self) -> None:
+        if self.kind not in self.KINDS:
+            raise ValueError(f"waiver {self.id!r}: unknown kind {self.kind!r}; "
+                             f"expected one of {', '.join(self.KINDS)}")
 
     def matches(self, scope_path: str, bin_name: str = "") -> bool:
         """Return True if this waiver covers *scope_path* / *bin_name*.
@@ -119,6 +131,8 @@ class WaiverSet:
                     "approved_at":   w.approved_at,
                     "expires_at":    w.expires_at,
                     "status":        w.status,
+                    # only when set, so older files stay byte-identical
+                    **({"kind": w.kind} if w.kind != "waived" else {}),
                 }
                 for w in self.waivers
             ],
@@ -141,6 +155,7 @@ class WaiverSet:
                 approved_at=rec.get("approved_at", ""),
                 expires_at=rec.get("expires_at", ""),
                 status=rec.get("status", "active"),
+                kind=rec.get("kind") or "waived",
             ))
         return ws
 

@@ -29,6 +29,8 @@
       "type": "array",
       "items": { "$ref": "#/$defs/covergroup" }
     },
+    "source_file":      { "type": "string" },
+    "import_timestamp": { "type": "string" },
     "custom": { "type": "object" }
   },
   "additionalProperties": false,
@@ -36,8 +38,15 @@
   "$defs": {
 
     "priority": {
+      "description": "Any short label, such as high, medium, low or P1.",
       "type": "string",
-      "enum": ["high", "medium", "low", ""]
+      "maxLength": 32
+    },
+
+    "deferral": {
+      "description": "Why the work is put off.",
+      "type": "string",
+      "minLength": 1
     },
 
     "goal_status": {
@@ -48,7 +57,7 @@
     "coverage_type": {
       "type": "string",
       "enum": [
-        "covergroup", "coverpoint", "cross",
+        "covergroup", "coverpoint", "cross", "bin",
         "assertion", "expression", "toggle",
         "line", "branch", "functional"
       ]
@@ -71,7 +80,8 @@
       "properties": {
         "type": { "$ref": "#/$defs/coverage_type" },
         "path": { "type": "string" },
-        "desc": { "type": "string" }
+        "desc": { "type": "string" },
+        "deferred": { "$ref": "#/$defs/deferral" }
       },
       "additionalProperties": false
     },
@@ -112,6 +122,8 @@
         "desc":            { "type": "string" },
         "tests":           { "type": "array", "items": { "type": "string" } },
         "tags":            { "type": "array", "items": { "type": "string" } },
+        "must_fail_tests": { "type": "array", "items": { "type": "string" } },
+        "deferred":        { "$ref": "#/$defs/deferral" },
         "na":              { "type": "boolean" },
         "source_template": { "type": "string" },
         "owner":           { "type": "string" },

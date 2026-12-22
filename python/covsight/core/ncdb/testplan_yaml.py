@@ -34,6 +34,7 @@ from .testplan import (
     RequirementLink,
     Testplan,
     Testpoint,
+    _deferral,
 )
 from .testplan_imports import ParseError, _parse_file, resolve_imports
 
@@ -92,7 +93,8 @@ def load_testplan(path: str,
 def validate_testplan(plan_dict: dict) -> List[str]:
     """Validate *plan_dict* against the CovSight testplan JSON Schema.
 
-    Requires the ``jsonschema`` package (``pip install covsight-core[validate]``).
+    Needs no extra package: the schema is checked by
+    :mod:`covsight.core.schema.check`.
 
     Args:
         plan_dict: Raw dict, e.g. from :meth:`~Testplan.to_dict`.
@@ -100,26 +102,15 @@ def validate_testplan(plan_dict: dict) -> List[str]:
     Returns:
         List of validation error messages (empty list means valid).
     """
-    try:
-        import jsonschema  # type: ignore[import-untyped]
-    except ImportError:
-        raise ImportError(
-            "jsonschema is required for validation: "
-            "pip install 'covsight-core[validate]'"
-        ) from None
+    from covsight.core.schema.check import schema_errors
 
     schema_path = os.path.join(
         os.path.dirname(__file__), "..", "schema", "testplan.schema.json"
     )
     with open(schema_path, "r", encoding="utf-8") as fh:
         schema = json.load(fh)
-
-    errors: List[str] = []
-    validator = jsonschema.Draft7Validator(schema)
-    for err in validator.iter_errors(plan_dict):
-        errors.append(f"{'/'.join(str(p) for p in err.absolute_path)}: "
-                       f"{err.message}" if err.absolute_path else err.message)
-    return errors
+    return [f"{'/'.join(str(p) for p in path)}: {msg}" if path else msg
+            for path, msg in schema_errors(plan_dict, schema)]
 
 
 # ── builder ───────────────────────────────────────────────────────────────────
@@ -178,9 +169,11 @@ def _build_goal(raw: dict, subs: dict) -> Goal:
 
 def _build_testpoint(raw: dict, subs: dict) -> Testpoint:
     raw_tests = raw.get("tests", [])
-    na = False
+    na = bool(raw.get("na", False))
     tests: List[str] = []
     source_templates: List[str] = []
+    must_fail = [t for tmpl in raw.get("must_fail_tests", [])
+                 for t in _expand_template(tmpl, subs)]
 
     if raw_tests == ["N/A"]:
         na = True
@@ -205,6 +198,8 @@ def _build_testpoint(raw: dict, subs: dict) -> Testpoint:
         priority=raw.get("priority", ""),
         weight=raw.get("weight", 1),
         custom=raw.get("custom", {}),
+        must_fail_tests=must_fail,
+        deferred=_deferral(raw.get("deferred")),
     )
 
 
@@ -231,6 +226,7 @@ def _build_binding(raw: dict) -> CoverageBinding:
         type=type_,
         path=raw.get("path", ""),
         desc=raw.get("desc", ""),
+        deferred=_deferral(raw.get("deferred")),
     )
 
 

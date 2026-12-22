@@ -64,7 +64,7 @@ Check the file against the JSON Schema before running any simulations:
    for e in errors:
        print("SCHEMA ERROR:", e)
 
-Requires ``pip install 'covsight-core[validate]'``.
+It needs no extra package.
 
 
 Step 3 — Attach the testplan to a coverage database

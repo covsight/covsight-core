@@ -138,3 +138,18 @@ class TestWaiverSet:
         assert w.bin_pattern == "*"
         assert w.status == "active"
         assert w.expires_at == ""
+
+
+# ── kind ──────────────────────────────────────────────────────────────────────
+
+def test_kind_round_trip_and_default():
+    ws = WaiverSet([Waiver("W1", "a"), Waiver("W2", "b", kind="infeasible")])
+    first, second = ws.to_dict()["waivers"]
+    assert "kind" not in first and second["kind"] == "infeasible"
+    assert [w.kind for w in WaiverSet.from_bytes(ws.serialize()).waivers] == [
+        "waived", "infeasible"]
+
+
+def test_unknown_kind_is_refused():
+    with pytest.raises(ValueError, match="W1.*'maybe'"):
+        WaiverSet.from_dict({"waivers": [{"id": "W1", "kind": "maybe"}]})
