@@ -123,14 +123,20 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && needs.gate.outputs.authority == 'github'
     needs: [gate, test-python, test-typescript]
     runs-on: ubuntu-latest
+    # npm trusted publishing: npm exchanges the job's OIDC token, so there is no
+    # NPM_TOKEN. The trusted publisher on npmjs.com names this file; renaming it
+    # breaks publishing.
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          # Trusted publishing needs npm 11.5.1 or newer; Node 24 ships it.
+          node-version: "24"
           registry-url: https://registry.npmjs.org
-          cache: npm
-          cache-dependency-path: ts/package-lock.json
+          package-manager-cache: false
       - name: Install
         run: cd ts && npm ci
       - name: Set version
@@ -152,5 +158,3 @@ jobs:
             exit 0
           fi
           npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
