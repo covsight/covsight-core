@@ -18,6 +18,7 @@ class _FakeStats:
     def __init__(self, pass_count, fail_count):
         self.pass_count = pass_count
         self.fail_count = fail_count
+        self.total_runs = pass_count + fail_count
 
 
 class _FakeRegistry:
@@ -143,6 +144,62 @@ class TestComputeClosure:
         results = compute_closure(plan, db)
         assert results[0].testpoint.name == "first"
         assert results[1].testpoint.name == "second"
+
+
+class TestClosureFromHistoryNodes:
+    """A saved database whose tests are history nodes, as importers write it."""
+
+    @staticmethod
+    def _save(path, tests):
+        from covsight.core.api import HistoryNodeKind
+        from covsight.core.mem.mem_ucis import MemUCIS
+        from covsight.core.ncdb.ncdb_writer import NcdbWriter
+        db = MemUCIS()
+        for name, status in tests:
+            db.createHistoryNode(
+                None, name, None, HistoryNodeKind.TEST).setTestStatus(status)
+        NcdbWriter().write(db, str(path))
+
+    def _results(self, db):
+        plan = _make_plan(
+            Testpoint(name="pass", stage="V1", tests=["stress_*"]),
+            Testpoint(name="fail", stage="V1", tests=["bad"]),
+            Testpoint(name="none", stage="V1", tests=["absent"]),
+        )
+        return {r.testpoint.name: r for r in compute_closure(plan, db)}
+
+    def _open_saved(self, tmp_path):
+        from covsight.core.api import TestStatusT
+        from covsight.core.ncdb.ncdb_ucis import NcdbUCIS
+        path = tmp_path / "t.cdb"
+        self._save(path, [("stress_s1", TestStatusT.OK),
+                          ("stress_s2", TestStatusT.OK),
+                          ("bad", TestStatusT.ERROR)])
+        return NcdbUCIS(str(path))
+
+    def test_empty_registry_falls_back_to_history_nodes(self, tmp_path):
+        res = self._results(self._open_saved(tmp_path))
+        assert res["pass"].status == TPStatus.CLOSED
+        assert res["pass"].pass_count == 2
+        assert res["fail"].status == TPStatus.FAILING
+        assert res["none"].status == TPStatus.NOT_RUN
+
+    def test_registry_names_without_runs_fall_back(self, tmp_path):
+        db = self._open_saved(tmp_path)
+        db._ensure_v2_history()
+        db._test_registry = _FakeRegistry(["stress_s1"])
+        db._test_stats = _FakeStatsTable({"stress_s1": (0, 0)})
+        assert self._results(db)["pass"].pass_count == 2
+
+    def test_registry_with_runs_wins(self, tmp_path):
+        """The two lists describe the same runs, so they are not added up."""
+        db = self._open_saved(tmp_path)
+        db._ensure_v2_history()
+        db._test_registry = _FakeRegistry(["stress_s1"])
+        db._test_stats = _FakeStatsTable({"stress_s1": (5, 1)})
+        res = self._results(db)
+        assert (res["pass"].pass_count, res["pass"].fail_count) == (5, 1)
+        assert res["fail"].status == TPStatus.NOT_RUN
 
 
 # ── stage_gate_status ─────────────────────────────────────────────────────────

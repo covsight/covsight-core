@@ -133,11 +133,14 @@ def compute_closure(testplan: Testplan, db,
         stats = db._test_stats
         for nid, name in enumerate(reg._names):
             entry = stats.get(nid)
-            if entry is not None:
+            if entry is not None and entry.total_runs > 0:
                 test_pass[name] = entry.pass_count
                 test_fail[name] = entry.fail_count
-    else:
-        # Fall back to UCIS history nodes
+
+    # Fall back to UCIS history nodes when the registry recorded no runs.
+    # Opening an NcdbUCIS always attaches a registry, empty if the file has
+    # none, so its presence alone says nothing.
+    if not test_pass and not test_fail:
         try:
             from covsight.core.api import HistoryNodeKind
             for node in db.historyNodes(HistoryNodeKind.TEST):
