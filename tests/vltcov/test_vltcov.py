@@ -16,6 +16,7 @@ from covsight.core.conversion import apply_test_info
 from covsight.core.ext.registry import FormatRegistry
 from covsight.core.mem.mem_factory import MemFactory
 from covsight.core.merge import DbMerger
+from covsight.core.ncdb.dfs_util import iter_flat_bins
 from covsight.core.ncdb.ncdb_reader import NcdbReader
 from covsight.core.ncdb.ncdb_writer import NcdbWriter
 from covsight.core.vltcov import (
@@ -334,6 +335,83 @@ def test_bin_name_with_dots(key):
         for name, count in (("lo.zero", 4), ("hi.x.y", 0))])
     db = VltToUcis().map(items)
     assert bins(member(find_cg(db, "m.cg"), "cp")) == {"lo.zero": 4, "hi.x.y": 0}
+
+
+# --------------------------------------------------------------------------
+# Per-test hits
+# --------------------------------------------------------------------------
+def _paths(db):
+    """Flat bin index -> path.  A repeated scope name gets its occurrence."""
+    names, seen = {}, {}
+
+    def walk(parent, prefix):
+        for s in parent.scopes(ScopeTypeT.ALL):
+            path = prefix + (int(s.getScopeType()), s.getScopeName())
+            n = seen[path] = seen.get(path, -1) + 1
+            names[id(s)] = path + (n,)
+            walk(s, path + (n,))
+    walk(db, ())
+    return {i: names[id(s)] + (name,) for i, s, _, name in iter_flat_bins(db)}
+
+
+def hits(db):
+    """``{test name: {bin path: count}}`` as recorded per test."""
+    paths = _paths(db)
+    tests = [n.getLogicalName() for n in db.historyNodes(HistoryNodeKind.ALL)]
+    return {tests[t]: {paths[b]: n for b, n in found.items()}
+            for t, found in db._per_test_data.items()}
+
+
+def nonzero(db):
+    """``{bin path: count}`` from the bins themselves."""
+    found = {}
+    paths = _paths(db)
+    for i, scope, _, name in iter_flat_bins(db):
+        (count,) = [ci.getCoverData().data for ci in scope.coverItems(CoverTypeT.ALL)
+                    if ci.getName() == name]
+        if count:
+            found[paths[i]] = count
+    return found
+
+
+DATS = ["cov_top", "hier_top", "hier_top_pi", "labs_probe_1", "labs_opts"]
+
+
+@pytest.mark.parametrize("name", DATS)
+def test_hits_recorded_for_the_test(vltdir, tmp_path, name):
+    db = read_vlt_coverage(str(vltdir / (name + ".dat")), test_name="t")
+    apply_test_info(db, name="renamed", seed=1)
+    expected = nonzero(db)
+    assert expected and hits(db) == {"renamed": expected}
+    out = str(tmp_path / "t.cdb")
+    NcdbWriter().write(db, out)
+    assert hits(NcdbReader().read(out)) == {"renamed": expected}
+
+
+def test_hits_can_be_turned_off(vltdir):
+    path = str(vltdir / "cov_top.dat")
+    off = read_vlt_coverage(path, record_hits=False)
+    assert off._per_test_data == {}
+    assert nonzero(off) == nonzero(read_vlt_coverage(path))
+
+
+@pytest.mark.parametrize("first, second", [
+    ("cov_top", "hier_top"), ("labs_opts", "cov_top"),
+    ("cov_top", "cov_top")])
+def test_hits_when_mapping_into_a_used_database(vltdir, first, second):
+    """Each file's hits stay its own, though the second moves the first's bins."""
+    alone = [nonzero(read_vlt_coverage(str(vltdir / (n + ".dat"))))
+             for n in (first, second)]
+    mapper = VltToUcis()
+    for test, name in (("a", first), ("b", second)):
+        db = mapper.map(VltParser().parse_file(str(vltdir / (name + ".dat"))),
+                        test_name=test)
+    found = hits(db)
+    assert sorted(found) == ["a", "b"]
+    assert {**found["a"], **found["b"]} == nonzero(db)
+    assert not set(found["a"]) & set(found["b"])
+    assert found["a"] == alone[0]
+    assert sorted(found["b"].values()) == sorted(alone[1].values())
 
 
 # --------------------------------------------------------------------------

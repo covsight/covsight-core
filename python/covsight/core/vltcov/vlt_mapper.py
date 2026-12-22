@@ -27,6 +27,10 @@ instances; build with ``--coverage-per-instance`` to keep them separate.
 
 Points in Verilator's own ``std`` package (``h=std`` / ``std::...``) are
 dropped unless ``include_std=True``.
+
+The file becomes one TEST history node, and each non-zero count is recorded
+as that test's hits of the bin.  A file that ``verilator_coverage`` already
+merged from several runs is one test too: it does not say which run hit what.
 """
 import logging
 import os
@@ -39,6 +43,9 @@ from covsight.core.api.enums import (
     CoverTypeT, FlagsT, HistoryNodeKind, ScopeTypeT, SourceT, TestStatusT,
 )
 from covsight.core.mem.mem_ucis import MemUCIS
+from covsight.core.ncdb.dfs_util import (
+    dfs_scope_list, local_bin_indices, scope_bin_bases, scope_bin_count,
+)
 
 from .vlt_parser import VltItem
 
@@ -74,11 +81,17 @@ class VltToUcis:
     """Builds a :class:`MemUCIS` from parsed :class:`VltItem` objects.
 
     ``warnings`` collects one message per class of dropped/unknown data.
+
+    With ``record_hits`` (the default), every non-zero count is also recorded
+    against the test, as :meth:`MemUCIS.record_test_association` does.  Those
+    records number the bins by position, so add no scopes afterwards.
     """
 
-    def __init__(self, db=None, include_std: bool = False):
+    def __init__(self, db=None, include_std: bool = False,
+                 record_hits: bool = True):
         self.db = db if db is not None else MemUCIS()
         self.include_std = include_std
+        self.record_hits = record_hits
         self.warnings: List[str] = []
         self._files: Dict[str, object] = {}
         self._dus: Dict[str, object] = {}
@@ -126,6 +139,8 @@ class VltToUcis:
 
         placed = [(p or self._place_covergroup(it), it) for p, it in placed]
 
+        # Scopes already in the database: their hits belong to other tests.
+        old_bases = self._bin_bases() if self.record_hits else {}
         self._create_test(test_name, physical_name)
 
         by_kind: Dict[str, List[Tuple[str, VltItem]]] = OrderedDict(
@@ -140,7 +155,55 @@ class VltToUcis:
         self._map_fsm(by_kind["fsm_state"] + by_kind["fsm_arc"])
         self._map_user(by_kind["user"])
         self._map_covergroups(by_kind["covergroup"])
+        if self.record_hits:
+            self._record_hits(old_bases)
         return self.db
+
+    # ------------------------------------------------------------------
+    # Per-test hits
+    # ------------------------------------------------------------------
+    def _bin_bases(self) -> Dict[int, int]:
+        """``scope_bin_bases`` of the database as it is now.  The numbering is
+        cached on the database, which is still growing: drop it before and
+        after."""
+        db = self.db
+        db._dfs_scope_cache = db._scope_bin_base_cache = None
+        bases = scope_bin_bases(db)
+        db._dfs_scope_cache = db._scope_bin_base_cache = None
+        return bases
+
+    def _record_hits(self, old_bases: Dict[int, int]):
+        """Record each non-zero count of the scopes made by this ``map`` call
+        (those not in *old_bases*) against its test."""
+        db = self.db
+        bases = self._bin_bases()
+        if db._per_test_data and old_bases:
+            self._renumber_hits(old_bases, bases)
+        test = next(i for i, n in enumerate(
+            db.historyNodes(HistoryNodeKind.ALL)) if n is self.history_node)
+        for scope in dfs_scope_list(db):
+            if id(scope) in old_bases:
+                continue        # map() adds bins to new scopes only
+            base = bases[id(scope)]
+            for ci, local in zip(scope.coverItems(CoverTypeT.ALL),
+                                 local_bin_indices(scope)):
+                count = ci.getCoverData().data
+                if count:
+                    db.record_test_association(test, base + local, count)
+        db._dfs_scope_cache = None
+
+    def _renumber_hits(self, old_bases: Dict[int, int], bases: Dict[int, int]):
+        """New scopes can land before existing ones, which moves the bins of
+        the hits recorded earlier."""
+        moved = {}
+        for scope in dfs_scope_list(self.db):
+            old = old_bases.get(id(scope))
+            if old is not None:
+                for i in range(scope_bin_count(scope)):
+                    moved[old + i] = bases[id(scope)] + i
+        per_test = self.db._per_test_data
+        for test, bins in per_test.items():
+            per_test[test] = {moved.get(b, b): n for b, n in bins.items()}
 
     # ------------------------------------------------------------------
     # Hierarchy
