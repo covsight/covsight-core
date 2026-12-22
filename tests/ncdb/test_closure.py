@@ -10,6 +10,9 @@ from covsight.core.api import (CoverData, CoverTypeT,
                                TestStatusT)
 from covsight.core.mem import MemUCIS
 from covsight.core.ncdb.closure import RowState, evaluate_closure
+from covsight.core.ncdb.ncdb_merger import NcdbMerger
+from covsight.core.ncdb.ncdb_ucis import NcdbUCIS
+from covsight.core.ncdb.ncdb_writer import NcdbWriter
 from covsight.core.ncdb.testplan import (CoverageBinding, Goal, Testplan,
                                          Testpoint)
 from covsight.core.ncdb.waivers import Waiver, WaiverSet
@@ -296,6 +299,25 @@ class TestFailingRuns:
         ParquetWriter(str(tmp_path / "pq")).write(db)
         assert judge(ParquetUCIS(str(tmp_path / "pq")),
                      **self.ROW)[0].to_dict() == want
+
+    def test_after_a_merge_of_files(self, tmp_path):
+        """A bin that only the must-fail run hits stays waived."""
+        files = []
+        for name, ok, counts in (("good", True, (1, 0)), ("bug", False, (1, 1))):
+            db = make_db({name: ok},
+                         {"cp": list(zip("ab", counts))},
+                         {name: {i: n for i, n in enumerate(counts) if n}})
+            files.append(str(tmp_path / f"{name}.cdb"))
+            NcdbWriter().write(db, files[-1])
+        merged = str(tmp_path / "merged.cdb")
+        NcdbMerger().merge(files, merged)
+        result, row = judge(NcdbUCIS(merged), [waiver()],
+                            must_fail_tests=["bug"], coverage=["cg_arb.cp"])
+        assert row.state is RowState.MUST_FAIL
+        assert [(b.status, b.count) for b in row.bins] == [("hit", 1),
+                                                           ("waived", 0)]
+        assert result.score.hit == 1
+        assert result.waivers[0].status == "applied"
 
 
 # ── Names of coverage ─────────────────────────────────────────────────────
