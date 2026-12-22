@@ -113,3 +113,33 @@ version, and aggregate statistics.
    :members:
    :member-order: bysource
    :undoc-members:
+
+Testplan closure
+================
+
+One verdict per testplan row, from tests, coverage bins and waivers.  The rules
+are in :ref:`closure-verdict`.
+
+.. automodule:: covsight.core.ncdb.closure
+   :members:
+   :member-order: bysource
+
+.. autoclass:: covsight.core.ncdb.waivers.Waiver
+   :members: matches
+
+.. autoclass:: covsight.core.ncdb.waivers.WaiverSet
+   :members:
+
+.. automodule:: covsight.core.ncdb.testplan_export
+   :members:
+
+Deprecated
+----------
+
+.. autofunction:: covsight.core.ncdb.testplan_closure.compute_closure
+
+.. autofunction:: covsight.core.ncdb.testplan_closure.stage_gate_status
+
+.. autoclass:: covsight.core.ncdb.testplan_closure.TPStatus
+   :members:
+   :undoc-members:

@@ -16,10 +16,9 @@ Overview
 
 A testplan file describes *what* you intend to verify (goals and testpoints)
 and *how* you measure it (coverage bindings).  At analysis time,
-:func:`~covsight.core.ncdb.testplan_closure.compute_closure` compares the
-testplan against a coverage database and produces a
-:class:`~covsight.core.ncdb.testplan_closure.TestpointResult` for every
-testpoint.
+:func:`~covsight.core.ncdb.closure.evaluate_closure` compares the testplan
+against a coverage database and gives every testpoint a verdict; see
+:ref:`closure-verdict`.
 
 Supported file formats:
 
@@ -54,7 +53,7 @@ Top-level structure
      - name: uart_smoke
        stage: V1
        desc: "Basic TX/RX loopback"
-       tests: [uart_smoke_{baud}_{parity}]
+       tests: ["uart_smoke_{baud}_{parity}"]
        owner: bob
        priority: high
        weight: 2
@@ -121,8 +120,8 @@ it.
    * - ``tests``
      -
      - List of test names.  May use ``{key}`` substitution tokens and
-       ``_*`` wildcard suffix.  An empty list marks the testpoint as
-       *unimplemented*.
+       ``_*`` wildcard suffix.  A row without tests blocks its stage gate,
+       unless it is ``na``, ``deferred`` or has ``must_fail_tests``.
    * - ``tags``
      -
      - Free-form string labels.
@@ -219,10 +218,19 @@ the row, and the name need not exist in the database yet (*new in 0.3*):
        path: cg_second_port
        deferred: "needs the second port"
 
-The ``path`` field uses the same dotted-scope hierarchy as the underlying
-coverage database.  Glob wildcards (``*``, ``?``) are supported and expanded
-at analysis time by
-:func:`~covsight.core.ncdb.testplan_closure.compute_coverage_binding`.
+The ``path`` is the dotted path of a scope in the coverage database, with the
+bin last if it names one:
+
+* It starts at the root (``top.dut.cg_baud.cp_baud``), or leaves out leading
+  scopes up to the covergroup (``cg_baud.cp_baud``).  It cannot start inside a
+  covergroup: ``cp_baud`` alone is not found.
+* The ``pkg::cls::`` part of a covergroup name can be left out.
+* ``*`` and ``?`` are wildcards and match dots too.  ``[`` is an ordinary
+  character, since bins have names like ``p[0]``.
+* The ``type`` restricts what the path can match.  ``functional`` is any
+  covergroup, coverpoint, cross or bin.
+* A path that matches nothing, or something without bins, is an error in the
+  plan and blocks the row, so a renamed covergroup cannot go unnoticed.
 
 
 .. _requirement-link:
@@ -274,7 +282,7 @@ Substitution tokens expand ``{key}`` placeholders in test names:
    testpoints:
      - name: uart_test
        stage: V1
-       tests: [uart_{baud}_{parity}]
+       tests: ["uart_{baud}_{parity}"]
 
 Multiple list-valued substitutions are expanded with Cartesian product, so the
 example above yields 6 test names.  Scalar values are also supported.
@@ -327,21 +335,22 @@ Validating a testplan dict
 
 It needs no extra package.
 
-Computing closure
------------------
+Judging closure
+---------------
 
 .. code-block:: python
 
-   from covsight.core.ncdb.testplan_yaml import load_testplan
-   from covsight.core.ncdb.testplan_closure import compute_closure, stage_gate_status
+   from covsight.core.ncdb.closure import evaluate_closure
    from covsight.core.ncdb.ncdb_ucis import NcdbUCIS
+   from covsight.core.ncdb.testplan_yaml import load_testplan
 
    plan = load_testplan("uart.yaml")
    db   = NcdbUCIS("coverage.cdb")
 
-   results = compute_closure(plan, db)
-   gate    = stage_gate_status(results, "V2", plan)
-   print(gate["message"])
+   result = evaluate_closure(plan, db)
+   print(result.gate("V2").message)
+
+``result.to_dict()`` is the whole result in a form that ``json.dump`` takes.
 
 Exporting results
 -----------------
@@ -354,9 +363,188 @@ Exporting results
        export_summary_markdown,
    )
 
-   export_junit_xml(results, "closure.xml")
-   export_github_annotations(results)     # writes ::error:: / ::warning:: to stdout
-   md = export_summary_markdown(results, stage_gate=gate)
+   export_junit_xml(result, "closure.xml")
+   export_github_annotations(result)      # writes ::error:: / ::warning:: to stdout
+   md = export_summary_markdown(result, stage_gate="V2")
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * - Row
+     - JUnit
+     - GitHub annotation
+     - Markdown
+   * - ``error``
+     - error
+     - error
+     - blocking rows
+   * - ``failing``
+     - failure
+     - error
+     - blocking rows
+   * - ``not_run``, ``open``, ``no_test``
+     - failure
+     - warning
+     - blocking rows
+   * - ``must_fail``
+     - pass
+     - none
+     - must-fail and deferred rows
+   * - ``deferred``
+     - skipped
+     - none
+     - must-fail and deferred rows
+   * - ``na``
+     - skipped
+     - none
+     - counted only
+   * - ``closed``, ``tests_only``
+     - pass
+     - none
+     - counted only
+
+A waiver with stale bins gets a GitHub ``::notice::``.  ``stage_gate`` is a
+stage name or a gate of the result; without it, the summary has every gate.
+
+
+.. _closure-verdict:
+
+Closure verdict
+===============
+
+.. versionadded:: 0.3
+
+:func:`~covsight.core.ncdb.closure.evaluate_closure` is the one place that
+decides whether a row is closed and whether a stage gate passes.  The exports
+only show its result.
+
+.. _closure-states:
+
+Row states
+----------
+
+The state of a row is the first of these that applies:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 12 70
+
+   * - State
+     - Blocks the gate
+     - Meaning
+   * - ``na``
+     - no
+     - The row has ``na: true``.
+   * - ``error``
+     - yes
+     - A coverage path is not in the database, or has no bins.
+   * - ``failing``
+     - yes
+     - A test in ``tests`` failed, or one in ``must_fail_tests`` passed.
+   * - ``deferred``
+     - no
+     - The row, or all the coverage it names, is deferred.
+   * - ``not_run``
+     - yes
+     - A test in ``tests`` is not in the database, or the row has only
+       must-fail tests and one of them is not.
+   * - ``open``
+     - yes
+     - The tests ran as expected, but a bin is neither hit nor waived.
+   * - ``closed``
+     - no
+     - All tests passed, and every bin is hit or waived, with at least one hit.
+   * - ``tests_only``
+     - no
+     - All tests passed; the row names no coverage that could be checked.
+   * - ``must_fail``
+     - no
+     - The must-fail tests failed, as expected, and nothing else shows what
+       the row asks for.
+   * - ``no_test``
+     - yes
+     - No test is mapped to the row, or its tests passed but all of its bins
+       are waived.
+
+``row.reason`` says why in one line.  ``row.tests`` and ``row.bins`` have the
+verdict on each test and bin.
+
+Tests
+-----
+
+A test with several runs (seeds) has failed if any run failed.  The name
+``smoke`` also stands for runs called ``smoke_1``, ``smoke_42`` and so on,
+unless a run is called exactly ``smoke``.
+
+Bins
+----
+
+A bin is ``hit`` when it has at least as many hits as its *at least* value.
+Hits from failing runs do not count if the database records hits per test.
+When it does not, and a run failed, the merged counts are used and
+``result.notes`` says so.  Ignore, illegal, default and excluded bins are left
+out.
+
+Stage gates
+-----------
+
+``result.gate("V2")`` covers its own stage and the ones before it, in the order
+V1, V2, V2S, V3.  A stage with another name comes after V3.  The gate passes
+when none of its rows is in a blocking state.  It lists the blocking, deferred
+and must-fail rows, and its message says how many rows it does not cover.
+``result.gates`` has the gate of every stage in the plan.
+
+Waivers
+-------
+
+Waivers come from the ``waivers`` argument or, without it, from the database.
+Each has a ``kind``: ``waived`` for a bin that could be hit, or ``infeasible``
+for one that cannot.  Either way the bin no longer keeps a row open.  Waivers
+never change the verdict on a test.
+
+``scope_pattern`` names a covergroup, coverpoint or other scope, as a coverage
+path does, and ``bin_pattern`` a bin in it.  In a scope pattern ``*`` stays
+within one scope and ``**`` crosses them.  A pattern that starts with ``*`` is
+matched against the full path from the root.  A waiver on a covergroup covers
+its coverpoints; one on a module instance does not cover the covergroups
+inside it.
+
+``result.waivers`` says what each waiver did:
+
+* ``applied``: it covers at least one unhit bin.
+* ``stale``: all the bins it covers are hit, so it can go.
+* ``unmatched``: it covers no bin.
+* ``expired`` or ``revoked``: it was not used.  Pass ``at`` to
+  ``evaluate_closure`` to check expiry at another time than now.
+
+Score
+-----
+
+``result.score`` is the functional coverage of the whole database, not only of
+what the plan names.  ``percent`` is hit bins over all bins, and waivers do not
+change it.  ``adjusted_percent`` leaves out the waived and infeasible bins that
+are not hit.  Both are ``None`` for a database without functional bins.
+
+.. _closure-migration:
+
+Moving from ``compute_closure``
+-------------------------------
+
+.. deprecated:: 0.3
+   ``compute_closure``, ``TPStatus`` and ``stage_gate_status`` in
+   ``covsight.core.ncdb.testplan_closure``.  They still work, with the same
+   results as before, and the exports still take their list.
+
+They look at tests only.  With ``evaluate_closure``:
+
+* an unhit bin or an unknown coverage path blocks the gate;
+* a row without tests blocks the gate; the old gate let it through;
+* a row with one missing test is ``not_run``, even if the others passed;
+* the gate is an object: ``gate.passed``, not ``gate["passed"]``;
+* rows inside goals always count for the gate of their stage, so
+  ``require_goals_closed`` has no counterpart;
+* in the JUnit report a row that did not run is a failure, not skipped.
 
 
 Vendor format import

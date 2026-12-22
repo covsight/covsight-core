@@ -338,7 +338,7 @@ def iter_testpoints(plan: "Testplan") -> Iterator[Testpoint]:
     pre-order).
 
     This provides a flat view for consumers such as
-    :func:`~covsight.core.ncdb.testplan_closure.compute_closure` that do
+    :func:`~covsight.core.ncdb.closure.evaluate_closure` that do
     not need to understand the goal hierarchy.
     """
     yield from plan.testpoints

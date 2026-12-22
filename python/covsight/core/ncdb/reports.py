@@ -4,6 +4,11 @@ Every report function returns a typed dataclass with a ``to_json()`` method.
 A companion ``format_*()`` function renders the dataclass to a human-readable
 string suitable for terminal output.  The CLI calls the formatter; automated
 consumers use the dataclass or ``to_json()``.
+
+The closure and stage-gate reports here take the list that the deprecated
+``compute_closure`` returns, so they judge a testpoint on its tests alone.  For
+the verdict on tests, bins and waivers together, see
+:func:`covsight.core.ncdb.closure.evaluate_closure`.
 """
 
 from __future__ import annotations

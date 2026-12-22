@@ -3,7 +3,7 @@ Using Testplans
 ####################
 
 This guide walks you through creating a testplan, attaching it to a coverage
-database, computing closure, and publishing results to CI.
+database, judging closure, and publishing results to CI.
 
 .. contents::
    :local:
@@ -30,7 +30,7 @@ Create a YAML file (e.g. ``uart.yaml``) that describes your testpoints:
      - name: uart_smoke
        stage: V1
        desc: "Basic TX/RX at each baud rate"
-       tests: [uart_smoke_{baud}]
+       tests: ["uart_smoke_{baud}"]
        priority: high
        coverage:
          - type: covergroup
@@ -76,55 +76,90 @@ After simulation, attach the testplan to the merged coverage database:
 
    from covsight.core.ncdb.testplan_yaml import load_testplan
    from covsight.core.ncdb.ncdb_ucis import NcdbUCIS
+   from covsight.core.ncdb.ncdb_writer import NcdbWriter
 
    plan = load_testplan("uart.yaml")
    db   = NcdbUCIS("merged.cdb")
    db.setTestplan(plan)
-   db.flush()           # write the updated .cdb back to disk
+   NcdbWriter().write(db, "uart.cdb")   # a new file, with the plan inside
 
 The testplan is serialised inside the ``.cdb`` ZIP file and round-trips
 without data loss.
 
 
-Step 4 — Compute closure
-=========================
+Step 4 — Judge every row
+========================
 
-Compare testpoints against the test history in the database:
-
-.. code-block:: python
-
-   from covsight.core.ncdb.testplan_closure import compute_closure, TPStatus
-
-   results = compute_closure(plan, db)
-
-   for r in results:
-       print(f"{r.testpoint.name:30s}  {r.status.value}")
-
-Testpoints nested inside ``goals`` are included automatically (the
-:func:`~covsight.core.ncdb.testplan.iter_testpoints` helper traverses the
-goal tree depth-first).
-
-
-Step 5 — Evaluate a stage gate
-================================
-
-A *stage gate* passes when all testpoints up to and including the target stage
-are CLOSED or N/A:
+:func:`~covsight.core.ncdb.closure.evaluate_closure` gives each testpoint (a
+*row* of the plan) one verdict, from its tests, its coverage bins and the
+waivers together:
 
 .. code-block:: python
 
-   from covsight.core.ncdb.testplan_closure import stage_gate_status
+   from covsight.core.ncdb.closure import evaluate_closure
 
-   gate = stage_gate_status(results, "V2", plan)
-   print(gate["message"])
-   # "Stage V2 gate PASSED" or "Stage V2 gate FAILED — blocking: …"
+   result = evaluate_closure(plan, db)
 
-   if not gate["passed"]:
-       raise SystemExit(1)
+   for row in result.rows:
+       print(f"{row.name:20s} {row.state.value:10s} {row.reason}")
+
+A row is ``closed`` when all its tests passed and every bin it names is hit or
+waived.  A row whose tests passed but with a bin still unhit is ``open``, and
+the reason names the bin.  See :ref:`closure-states` for all states.
+
+Testpoints nested inside ``goals`` are included.
+
+.. versionadded:: 0.3
+   It replaces ``compute_closure``, which looks at tests only and is
+   deprecated.  See :ref:`closure-migration`.
 
 
-Step 6 — Publish results
-=========================
+Step 5 — Waive what will not be hit
+===================================
+
+A waiver covers bins that are not hit, and says why.  Its kind is ``waived``
+(the bin could be hit, and someone accepted that it is not) or ``infeasible``
+(it cannot be hit):
+
+.. code-block:: python
+
+   from covsight.core.ncdb.waivers import Waiver, WaiverSet
+
+   waivers = WaiverSet([
+       Waiver(id="W-001", scope_pattern="cg_baud.cp_baud", bin_pattern="b9600",
+              kind="infeasible", rationale="the clock is too fast for 9600",
+              approver="alice"),
+   ])
+   result = evaluate_closure(plan, db, waivers)
+
+   for use in result.waivers:
+       print(use.waiver.id, use.status, use.bins, use.stale_bins)
+
+Without the third argument, the waivers stored in the database apply
+(``db.setWaivers(waivers)`` stores them).  A waiver never hides a failing test.
+A waiver on a bin that is hit after all is reported as stale, so that you can
+remove it.
+
+
+Step 6 — Check a stage gate
+===========================
+
+The gate of a stage passes when no row of that stage, or of one before it,
+blocks it:
+
+.. code-block:: python
+
+   gate = result.gate("V2")
+   print(gate.message)
+   # "Stage V2 gate PASSED: 2 rows", or
+   # "Stage V2 gate BLOCKED by 1 of 2 rows: uart_overflow"
+
+To fail a CI job on the gate, end the script with
+``raise SystemExit(0 if gate.passed else 1)``, after publishing the results.
+
+
+Step 7 — Publish results
+========================
 
 JUnit XML (for Jenkins / GitLab CI)
 ------------------------------------
@@ -133,7 +168,10 @@ JUnit XML (for Jenkins / GitLab CI)
 
    from covsight.core.ncdb.testplan_export import export_junit_xml
 
-   export_junit_xml(results, "testplan_closure.xml")
+   export_junit_xml(result, "testplan_closure.xml")
+
+A row fails in this report exactly when it blocks its stage gate, so a row
+whose test never ran is red.
 
 GitHub Actions annotations
 ---------------------------
@@ -142,7 +180,7 @@ GitHub Actions annotations
 
    from covsight.core.ncdb.testplan_export import export_github_annotations
 
-   export_github_annotations(results)  # writes ::error:: / ::warning:: to stdout
+   export_github_annotations(result)  # writes ::error:: / ::warning:: to stdout
 
 GitHub Actions Job Summary
 ---------------------------
@@ -152,9 +190,34 @@ GitHub Actions Job Summary
    import os
    from covsight.core.ncdb.testplan_export import export_summary_markdown
 
-   md = export_summary_markdown(results, stage_gate=gate)
+   md = export_summary_markdown(result, stage_gate="V2")
    with open(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"), "a") as f:
        f.write(md)
+
+Leave out ``stage_gate`` to report the gate of every stage.
+
+
+Known bugs and postponed work
+=============================
+
+A row can say that a test is expected to fail, or that it is put off:
+
+.. code-block:: yaml
+
+   testpoints:
+     - name: uart_break
+       stage: V2
+       must_fail_tests: [uart_break_test]     # shows a known bug
+
+     - name: uart_second_port
+       stage: V3
+       deferred: "needs the second port"
+
+``uart_break`` is ``must_fail`` while its test fails, which does not block the
+gate.  Once the bug is fixed the test passes and the row turns ``failing``, so
+that somebody moves the test to ``tests``.  ``uart_second_port`` is
+``deferred`` and does not block the gate either.  The gate message and the
+Markdown summary count both kinds, so they are not forgotten.
 
 
 Importing from vendor tools
@@ -203,18 +266,13 @@ For large designs, organise testpoints in a goal hierarchy:
                stage: V1
                tests: [uart_smoke_test]
 
-Use ``require_goals_closed=True`` in
-:func:`~covsight.core.ncdb.testplan_closure.stage_gate_status` to require
-*all* goal-nested testpoints to be closed (not just the top-level stage
-filter):
-
-.. code-block:: python
-
-   gate = stage_gate_status(results, "V1", plan, require_goals_closed=True)
+Testpoints in goals are judged like the others, and count for the gate of their
+stage.
 
 
 Next steps
 ==========
 
 * :doc:`../reference/formats/testplan` — full field reference
+* :ref:`closure-verdict` — the rules for states, gates, waivers and the score
 * :doc:`../reference/python-api/index` — complete API documentation

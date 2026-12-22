@@ -4,6 +4,11 @@ src/ucis/ncdb/testplan_closure.py — Testpoint closure computation.
 Given a :class:`~ucis.ncdb.testplan.Testplan` and a UCIS database this module
 computes the pass/fail *closure* status for each testpoint and evaluates
 stage-level gate conditions.
+
+.. deprecated:: 0.3.0
+   This module judges a testpoint on its tests alone.  New code should use
+   :func:`covsight.core.ncdb.closure.evaluate_closure`, which also looks at
+   coverage bins and waivers.  The functions here keep their results.
 """
 from __future__ import annotations
 
@@ -17,7 +22,11 @@ from .testplan import Testplan, Testpoint, iter_testpoints
 
 
 class TPStatus(Enum):
-    """Closure status of one testpoint."""
+    """Closure status of one testpoint.
+
+    .. deprecated:: 0.3.0
+       Use :class:`covsight.core.ncdb.closure.RowState`.
+    """
     CLOSED        = "CLOSED"         # all mapped tests passed
     PARTIAL       = "PARTIAL"        # some passed, some failed
     FAILING       = "FAILING"        # all mapped tests ran and failed
@@ -109,6 +118,11 @@ def compute_closure(testplan: Testplan, db,
 
     Uses :func:`~testplan.iter_testpoints` so testpoints nested inside
     ``goals`` are included alongside top-level testpoints.
+
+    .. deprecated:: 0.3.0
+       Use :func:`covsight.core.ncdb.closure.evaluate_closure`.  This function
+       looks at tests only: unhit bins, waivers, must-fail tests and deferrals
+       do not change its result.
 
     Args:
         testplan: The testplan to evaluate.
@@ -217,6 +231,10 @@ def stage_gate_status(results: List[TestpointResult],
 
     A stage gate passes when ALL testpoints at *stage* and all stages
     with a lower standard index are CLOSED (or N/A).
+
+    .. deprecated:: 0.3.0
+       Use :meth:`covsight.core.ncdb.closure.ClosureResult.gate`.  This
+       function also lets a testpoint without tests through.
 
     Args:
         results:                   Output of :func:`compute_closure`.
