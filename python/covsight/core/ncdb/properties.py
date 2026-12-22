@@ -15,10 +15,16 @@ Coveritem and history entries are not yet implemented.
 String properties are serialized from MemObj._str_properties when the scope
 is a MemObj subclass.  For non-MemObj scopes (e.g. SqliteScope), only
 StrProperty.COMMENT is queried via the standard getStringProperty() API.
+
+One int property is stored: CVG_ATLEAST, the at_least option of a covergroup,
+cover instance, coverpoint or cross, when it is not the default.  (The scope
+tree's at_least is that of the scope's bins.)
 """
 
 import json
 
+from covsight.core.api import IntProperty
+from covsight.core.api import ScopeTypeT
 from covsight.core.api import StrProperty
 from covsight.core.ncdb.dfs_util import dfs_scope_list
 
@@ -26,6 +32,13 @@ _VERSION = 1
 
 # Fallback: non-MemObj scopes — probe only COMMENT (the common case).
 _PROBE_STR_PROPERTIES = (StrProperty.COMMENT,)
+
+#: at_least of a scope that was just created, which is what a file without an
+#: entry reads as.
+_DEFAULT_AT_LEAST = {
+    ScopeTypeT.COVERGROUP: 0, ScopeTypeT.COVERINSTANCE: 0,
+    ScopeTypeT.COVERPOINT: 1, ScopeTypeT.CROSS: 1,
+}
 
 
 class PropertiesWriter:
@@ -44,10 +57,31 @@ class PropertiesWriter:
                     "type": "str",
                     "value": val,
                 })
+            at_least = self._get_at_least(scope)
+            if at_least is not None:
+                entries.append({
+                    "kind": "scope",
+                    "idx":  idx,
+                    "key":  int(IntProperty.CVG_ATLEAST),
+                    "type": "int",
+                    "value": at_least,
+                })
         if not entries:
             return b""
         payload = {"version": _VERSION, "entries": entries}
         return json.dumps(payload, separators=(',', ':')).encode()
+
+    @staticmethod
+    def _get_at_least(scope):
+        """at_least of *scope*, or None if it has none or it is the default."""
+        default = _DEFAULT_AT_LEAST.get(scope.getScopeType())
+        if default is None:
+            return None
+        try:
+            value = scope.getAtLeast()
+        except Exception:
+            return None  # not every backend has it
+        return None if value is None or value == default else int(value)
 
     def _get_str_properties(self, scope):
         """Yield (StrProperty, value) pairs that are explicitly set on *scope*."""
@@ -99,3 +133,6 @@ class PropertiesReader:
                     scope.setStringProperty(-1, prop, value)
                 except (ValueError, Exception):
                     pass
+            elif prop_type == "int" and key_int == IntProperty.CVG_ATLEAST:
+                if hasattr(scope, "setAtLeast"):
+                    scope.setAtLeast(value)
