@@ -89,9 +89,34 @@ without data loss.
 A merge of databases that already carry a testplan keeps it when all of them
 carry the same one, even if it was loaded from different files.  Two versions of
 one plan (same ``source_file``) give the newest; any other mix is left out with
-a warning.  Databases of *different designs* keep only identical plans, and
-their waivers are not merged: attach the plan and the waivers after such a
-merge.
+a warning.
+
+A merge of databases of *different designs* keeps only identical plans, and no
+waivers.  A ``MergeLossWarning`` names the databases that had them; the
+:ref:`merger reference <ncdb-merge-losses>` lists what else is left out.  Attach
+the plan after such a merge, as above.  For the waivers, put those of the
+sources into one file:
+
+.. code-block:: python
+
+   from covsight.core.ncdb.ncdb_ucis import NcdbUCIS
+   from covsight.core.ncdb.waivers import WaiverSet
+
+   both = WaiverSet()
+   for path in ("uart.cdb", "spi.cdb"):
+       stored = NcdbUCIS(path).getWaivers()    # None if it has none
+       for waiver in stored.waivers if stored else []:
+           both.add(waiver)
+   both.save("waivers.json")
+
+and give that file to the ``covsight`` command that reads the merged database:
+
+.. code-block:: bash
+
+   covsight show gaps merged.cdb --waivers waivers.json
+
+A waiver now applies to every design in the merged database, so check that a
+pattern such as ``**`` does not cover more than it did.
 
 
 Step 4 — Judge every row

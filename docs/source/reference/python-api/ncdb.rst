@@ -91,6 +91,41 @@ structural layout (``schema_hash``) matches, falling back to the generic
    :member-order: bysource
    :undoc-members:
 
+.. _ncdb-merge-losses:
+
+What a merge of different designs leaves out
+--------------------------------------------
+
+When the layouts differ, the merge keeps the scopes, bins, counts, history
+nodes, tags and the attributes of scopes, bins and tests.  It leaves out:
+
+- waivers, also when all sources have the same ones
+- testplans, unless all are identical
+- the exclusion of a bin, if the first source that has the bin does not
+  exclude it: the bin counts again
+- formal results
+- attributes of the database itself
+- recorded test runs (the binary history)
+- issues
+
+Each kind of loss gives one ``MergeLossWarning``, which names the databases.
+The slow path itself gives a ``SchemaDriftWarning``, so a filter on one does
+not hide the other.  To turn a loss into an error, before the merged file is
+written:
+
+.. code-block:: python
+
+   import warnings
+   from covsight.core.ncdb.ncdb_merger import MergeLossWarning, NcdbMerger
+
+   with warnings.catch_warnings():
+       warnings.simplefilter("error", MergeLossWarning)
+       NcdbMerger().merge(["uart.cdb", "spi.cdb"], "merged.cdb")
+
+.. autoclass:: covsight.core.ncdb.ncdb_merger.MergeLossWarning
+
+.. autoclass:: covsight.core.ncdb.ncdb_merger.SchemaDriftWarning
+
 Format Plugin
 =============
 

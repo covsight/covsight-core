@@ -12,11 +12,13 @@ Two merge paths:
     Each source is loaded into memory via NcdbReader → MemUCIS.
     The existing generic DbMerger handles the structural union.
     The result is written as a new NCDB file via NcdbWriter.
+    What this path leaves out is reported with MergeLossWarning.
 
 History nodes from all sources are accumulated in the output.  A new
 MERGE HistoryNode is appended to record the operation.
 
-v2 binary history (if present in any source) is merged correctly:
+v2 binary history (if present in any source) is merged by the same-schema
+path only; the cross-schema path leaves it out:
   - TestRegistry names/seeds are unioned; stable name_id remaps are computed
   - TestStatsTable counters are summed and derived scores recomputed
   - Bucket files are decoded, name_ids remapped, re-encoded and sealed
