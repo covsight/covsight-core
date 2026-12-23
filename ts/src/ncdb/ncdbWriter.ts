@@ -25,6 +25,23 @@ import { ScopeTreeWriter } from './scopeTreeWriter.js';
 import { SourcesWriter } from './sourcesWriter.js';
 import { StringTable } from './stringTable.js';
 
+/**
+ * Writes a database as an NCDB file.
+ *
+ * Suited to databases built with this library. **Do not use it to rewrite a
+ * file from the Python library that you need to keep**: this writer does not
+ * store everything the reader understands, and it drops what the reader skips
+ * without a warning. Bin names and counts are kept, but among other things:
+ *
+ * - bin exclusions and other bin flags are lost;
+ * - all bins of a scope get the type and at_least of its first bin, so an
+ *   ignore bin can become a normal one, or a normal bin an ignore bin;
+ * - bin goals and test status are lost: Python then reports a failed test as OK;
+ * - a file with several runs becomes one run with the combined counts;
+ * - waivers, the testplan and per-test contributions are lost.
+ *
+ * The full list is in the NCDB page of the documentation.
+ */
 export class NcdbWriter {
   /** Browser-safe: serialize a MemUCIS to NCDB ZIP bytes. */
   async toBytes(db: MemUCIS): Promise<Uint8Array> {
