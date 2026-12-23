@@ -7,8 +7,11 @@ import {
   CoverItemTypesReader,
   HistoryReader,
   ManifestReader,
+  mergeCounts,
+  MergeOpsReader,
   NcdbReader,
   NcdbWriter,
+  RunsReader,
   ScopeTreeReader,
   SourcesReader,
   StringTable,
@@ -188,5 +191,60 @@ describe('history and sources', () => {
     expect(handles).toEqual(new SourcesReader().readToArray('["a.sv","b.sv"]', db));
     expect(handles).toHaveLength(2);
     expect(() => new SourcesReader().readToArray(bytes(ascii('NSRC'), 2), db)).toThrow(/sources.json version 2/);
+  });
+});
+
+describe('several runs in one file', () => {
+  const counts = (...values: number[]): Uint8Array => bytes(Uint8Array.of(1), values.length, ...values);
+  const runs = (members: string[], version = 1): Uint8Array =>
+    ascii(JSON.stringify({ version, runs: members.map((member, i) => ({ run_id: `r${i}`, member })) }));
+
+  async function read(members: Record<string, Uint8Array>): Promise<bigint[]> {
+    const db = new MemUCIS();
+    const cp = db.createScope('top').createCovergroupDef('cg').createCoverpoint('cp');
+    for (const [name, count] of [['a', 1n], ['b', 0n], ['c', 5n]] as const) {
+      cp.createBin(name, CoverTypeT.CVGBIN, count, 1n);
+    }
+    const result = await new NcdbReader().readFromBytes(await fileWith(db, members));
+    let scope: Pick<MemUCIS, 'coverItems' | 'scopes'> = result;
+    for (let depth = 0; depth < 3; depth += 1) {
+      scope = Array.from(scope.scopes())[0];
+    }
+    return Array.from(scope.coverItems(), (item) => item.data.count);
+  }
+
+  const two = {
+    'runs.json': runs(['counts.bin', 'counts/run-00000.bin']),
+    'counts/run-00000.bin': counts(2, 3, 4),
+  };
+
+  test('adds up the counts', async () => {
+    expect(await read({})).toEqual([1n, 0n, 5n]);
+    expect(await read(two)).toEqual([3n, 3n, 9n]);
+  });
+
+  test('takes the maximum for the bins that ask for it', async () => {
+    expect(await read({ ...two, 'merge_ops.bin': bytes(1, 2, 0, 1, 2, 1) })).toEqual([2n, 3n, 5n]);
+  });
+
+  test('uses only the listed runs, and the plain counts when none is listed', async () => {
+    expect(await read({ ...two, 'runs.json': runs(['counts/run-00000.bin']) })).toEqual([2n, 3n, 4n]);
+    expect(await read({ ...two, 'runs.json': runs([]) })).toEqual([1n, 0n, 5n]);
+  });
+
+  test('leaves out a listed run that has no counts', async () => {
+    expect(await read({ 'runs.json': runs(['counts.bin', 'counts/run-00007.bin']) })).toEqual([1n, 0n, 5n]);
+  });
+
+  test('combines runs of different length', () => {
+    expect(mergeCounts([[1n], [2n, 3n, 4n], [5n, 6n]], new Map([[1, 1]]))).toEqual([8n, 6n, 4n]);
+    expect(mergeCounts([])).toEqual([]);
+  });
+
+  test('refuses versions and operations it does not know, rather than showing wrong counts', async () => {
+    await expect(read({ ...two, 'runs.json': runs([], 2) })).rejects.toThrow(/runs.json version 2: a newer/);
+    await expect(read({ ...two, 'merge_ops.bin': bytes(2, 0) })).rejects.toThrow(/merge_ops.bin version 2: a newer/);
+    expect(() => new MergeOpsReader().read(bytes(1, 1, 0, 9))).toThrow(/Unknown operation 9 in merge_ops.bin/);
+    expect(new RunsReader().read(new Uint8Array())).toEqual([]);
   });
 });

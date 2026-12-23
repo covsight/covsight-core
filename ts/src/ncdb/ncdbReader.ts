@@ -11,6 +11,8 @@ import {
   MEMBER_ISSUES_HISTORY,
   MEMBER_ISSUES_META,
   MEMBER_MANIFEST,
+  MEMBER_MERGE_OPS,
+  MEMBER_RUNS,
   MEMBER_SCOPE_TREE,
   MEMBER_SOURCES,
   MEMBER_STRINGS,
@@ -25,6 +27,7 @@ import { HistoryReader } from './historyReader.js';
 import { IssueSet } from './IssueSet.js';
 import { IssuesHistoryReader } from './issuesHistoryReader.js';
 import { ManifestReader } from './manifestReader.js';
+import { mergeCounts, MergeOpsReader, RunsReader } from './runsReader.js';
 import { ScopeTreeReader } from './scopeTreeReader.js';
 import { SourcesReader } from './sourcesReader.js';
 import { StringTable } from './stringTable.js';
@@ -69,7 +72,7 @@ export class NcdbReader {
     new ScopeTreeReader(strings, fileHandles, binDetails).read(
       await treeEntry.async('uint8array'),
       db,
-      new CountsReader().decode(await countsEntry.async('uint8array')),
+      await this.readCounts(zip, countsEntry),
     );
     const crossEntry = zip.file(MEMBER_CROSS);
     if (crossEntry) {
@@ -99,6 +102,26 @@ export class NcdbReader {
     if (historyEntry) {
       new HistoryReader().read(await historyEntry.async('uint8array'), db);
     }
+  }
+
+  /** The counts of the file; of all its runs together when it holds several. */
+  private async readCounts(zip: JSZip, countsEntry: JSZip.JSZipObject): Promise<Iterator<bigint>> {
+    const runsEntry = zip.file(MEMBER_RUNS);
+    const runs = runsEntry ? new RunsReader().read(await runsEntry.async('uint8array')) : [];
+    if (runs.length === 0) {
+      return new CountsReader().decode(await countsEntry.async('uint8array'));
+    }
+    const opsEntry = zip.file(MEMBER_MERGE_OPS);
+    const ops = opsEntry ? new MergeOpsReader().read(await opsEntry.async('uint8array')) : undefined;
+    const counts: Iterable<bigint>[] = [];
+    for (const { member } of runs) {
+      // A listed run without counts is left out, as in the Python library.
+      const entry = zip.file(member);
+      if (entry) {
+        counts.push(new CountsReader().decode(await entry.async('uint8array')));
+      }
+    }
+    return mergeCounts(counts, ops)[Symbol.iterator]();
   }
 
   /** Node.js convenience: read from a file path. Delegates to readFromBytes. */

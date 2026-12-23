@@ -8,6 +8,7 @@ export * from './scopeTreeReader.js';
 export * from './scopeTreeWriter.js';
 export * from './countsReader.js';
 export * from './countsWriter.js';
+export * from './runsReader.js';
 export * from './historyReader.js';
 export * from './historyWriter.js';
 export * from './sourcesReader.js';
