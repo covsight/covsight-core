@@ -90,13 +90,41 @@ jobs:
       - name: Test
         run: cd ts && npm test
 
+  cross-language:
+    name: Python and TypeScript read the same
+    runs-on: ubuntu-latest
+    # Neither language's own job can see the other drift: the Python job has no
+    # TypeScript build, and the TypeScript tests read what TypeScript wrote or
+    # saved files. Here Python writes and both read.
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - name: Build TypeScript
+        run: cd ts && npm ci && npm run build
+      - name: Install Python
+        run: pip install -e ".[dev]"
+      - name: Compare
+        env:
+          # A missing TypeScript build fails instead of skipping.
+          COVSIGHT_REQUIRE_TS: "1"
+        run: pytest tests/compat/test_ts_matches_python.py
+
   publish-pypi:
     name: Publish to PyPI
     # Skips -- does not fail -- when the switch names the other side. A red
     # build on the dormant side every time anyone tags would train people to
     # ignore the signal, which is worse than no signal.
     if: startsWith(github.ref, 'refs/tags/v') && needs.gate.outputs.authority == 'github'
-    needs: [gate, test-python, test-typescript]
+    needs: [gate, test-python, test-typescript, cross-language]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -121,7 +149,7 @@ jobs:
   publish-npm:
     name: Publish to NPM
     if: startsWith(github.ref, 'refs/tags/v') && needs.gate.outputs.authority == 'github'
-    needs: [gate, test-python, test-typescript]
+    needs: [gate, test-python, test-typescript, cross-language]
     runs-on: ubuntu-latest
     # npm trusted publishing: npm exchanges the job's OIDC token, so there is no
     # NPM_TOKEN. The trusted publisher on npmjs.com names this file; renaming it

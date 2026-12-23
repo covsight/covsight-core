@@ -2,7 +2,8 @@
 conftest.py — pytest fixtures for NCDB cross-implementation compat tests.
 
 Fixtures:
-  ts_dump   session-scoped path to ts_dump.mjs (skips if ts/dist not built)
+  ts_dump   session-scoped path to ts_dump.mjs (skips if ts/dist not built;
+            fails instead when COVSIGHT_REQUIRE_TS is set, as CI does)
   c_dump    session-scoped path to compiled c_dump binary (builds if needed)
   helpers   per-test Helpers instance wrapping write/read for all three impls
 
@@ -12,6 +13,7 @@ ts_dump.mjs and c_dump.c carry parallel implementations).
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -375,10 +377,20 @@ def db_to_dict(db: MemUCIS) -> dict:
 
 @pytest.fixture(scope="session")
 def ts_dump_path():
-    """Absolute path to ts_dump.mjs; skips if ts/dist not built."""
-    dist = REPO / "ts" / "dist"
-    if not dist.exists():
-        pytest.skip("TypeScript not built — run: cd ts && npm run build")
+    """Absolute path to ts_dump.mjs; skips if it cannot run.
+
+    With COVSIGHT_REQUIRE_TS set, that is a failure: a CI job that exists to
+    run these tests must not pass because they were skipped.
+    """
+    missing = None
+    if not (REPO / "ts" / "dist" / "index.js").exists():
+        missing = "TypeScript not built — run: cd ts && npm ci && npm run build"
+    elif shutil.which("node") is None:
+        missing = "node is not on PATH"
+    if missing:
+        if os.environ.get("COVSIGHT_REQUIRE_TS"):
+            pytest.fail(missing)
+        pytest.skip(missing)
     return str(TS_DUMP)
 
 

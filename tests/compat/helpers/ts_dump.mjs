@@ -12,6 +12,7 @@ import { MemUCIS } from '../../../ts/dist/mem/index.js';
 import { CoverTypeT } from '../../../ts/dist/api/enums/CoverTypeT.js';
 import { ScopeTypeT } from '../../../ts/dist/api/enums/ScopeTypeT.js';
 import { HistoryNodeKind } from '../../../ts/dist/api/enums/HistoryNodeKind.js';
+import { TestStatusT } from '../../../ts/dist/api/enums/TestStatusT.js';
 import { IntProperty } from '../../../ts/dist/api/enums/IntProperty.js';
 import { SourceInfo } from '../../../ts/dist/api/SourceInfo.js';
 import { TestData } from '../../../ts/dist/api/TestData.js';
@@ -308,6 +309,44 @@ const scenarios = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// BINS: every bin and test of a .cdb, for test_ts_matches_python.py.
+// Integers are written as strings: a count can be larger than a JSON number holds.
+// ---------------------------------------------------------------------------
+
+async function cmdBins(filePath) {
+  const db = new MemUCIS();
+  await db.read(filePath);
+  const bins = [];
+  const walk = (scope, path) => {
+    for (const item of scope.coverItems()) {
+      bins.push({
+        path,
+        name: item.name,
+        type: String(item.coverType),
+        count: String(item.data.count),
+        at_least: String(item.data.atLeast),
+        goal: String(item.data.goal),
+        flags: String(item.flags),
+        excluded: item.isExcluded(),
+      });
+    }
+    for (const child of scope.scopes(ScopeTypeT.ALL)) {
+      walk(child, `${path}/${child.logicalName}`);
+    }
+  };
+  walk(db, '');
+  const tests = [];
+  for (let i = 0; i < db.numHistoryNodes(); i++) {
+    const node = db.historyNode(i);
+    tests.push({
+      name: node.testName,
+      status: node.testStatus === null ? null : TestStatusT[node.testStatus],
+    });
+  }
+  process.stdout.write(JSON.stringify({ bins, tests }));
+}
+
 async function cmdWrite(scenarioName, filePath) {
   const fn = scenarios[scenarioName];
   if (!fn) {
@@ -330,6 +369,10 @@ if (cmd === 'read') {
   const [filePath] = rest;
   if (!filePath) { console.error('Usage: ts_dump.mjs read <file>'); process.exit(1); }
   await cmdRead(filePath);
+} else if (cmd === 'bins') {
+  const [filePath] = rest;
+  if (!filePath) { console.error('Usage: ts_dump.mjs bins <file>'); process.exit(1); }
+  await cmdBins(filePath);
 } else if (cmd === 'write') {
   const [scenarioName, filePath] = rest;
   if (!scenarioName || !filePath) {
@@ -338,6 +381,6 @@ if (cmd === 'read') {
   }
   await cmdWrite(scenarioName, filePath);
 } else {
-  console.error('Usage: ts_dump.mjs <read|write> ...');
+  console.error('Usage: ts_dump.mjs <read|bins|write> ...');
   process.exit(1);
 }
