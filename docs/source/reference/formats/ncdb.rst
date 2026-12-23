@@ -59,7 +59,8 @@ optional (O).
      - Source file handles (file names referenced by scopes).
    * - ``attrs.bin``
      - O
-     - Key-value attributes attached to scopes or cover items.
+     - Key-value attributes of scopes, cover items, history nodes and the
+       database (see `attrs.bin`_).
    * - ``tags.json``
      - O
      - String tags attached to scopes.
@@ -319,7 +320,7 @@ A JSON array of history node objects.  Each object represents one test run
        "logical_name":   "uart_smoke",
        "physical_name":  "uart_smoke.cdb",
        "kind":           "TEST",
-       "test_status":    0,
+       "test_status":    1,
        "sim_time":       100000,
        "time_unit":      "ns",
        "run_cwd":        "/work/sim",
@@ -348,16 +349,59 @@ A JSON array of history node objects.  Each object represents one test run
 
    * - Value
      - Meaning
-   * - 0
-     - ``OK`` — test passed.
    * - 1
-     - ``FAILED`` — test failed.
+     - ``OK`` — test passed.
    * - 2
-     - ``UNRUN`` — test was not run.
+     - ``WARNING`` — test finished with warnings; a :ref:`closure verdict
+       <closure-verdict>` counts it as failed.
    * - 3
-     - ``COMPILE_ERROR`` — compilation failed.
+     - ``ERROR`` — test failed.
    * - 4
-     - ``ELAB_ERROR`` — elaboration failed.
+     - ``FATAL`` — test failed with a fatal error.
+   * - 5
+     - ``MISSING`` — test was not run, for example because it was skipped.
+   * - 6
+     - ``MERGE_ERROR`` — the test's data could not be merged.
+
+The Python reader takes any other value, or none, as ``OK``.  A skipped test may also have the
+status ``OK`` and say so in an attribute; see :ref:`closure-skipped`.
+
+-----
+
+attrs.bin
+=========
+
+User-defined attributes, as a JSON object.  Only objects that have attributes
+are listed:
+
+.. code-block:: json
+
+   {
+     "version": 2,
+     "scopes":     [{"idx": 4, "attrs": {"owner": "alice"}}],
+     "coveritems": [{"scope_idx": 4, "ci_idx": 0, "attrs": {"note": "slow"}}],
+     "history":    [{"idx": 1, "kind": "TEST",
+                     "attrs": {"pssunit.status": "skip"}}],
+     "global":     {"project": "uart"}
+   }
+
+``idx`` of a scope is its position in DFS order.  ``idx`` of a history entry is
+the position of the node among the nodes of the same ``kind`` in the history
+member, not among all nodes: above, the second test.  An entry without a
+``kind`` is a ``TEST``.
+
+The C library writes a binary form, which starts with the bytes ``NATR``.  Its
+history index counts all nodes, whatever their kind.  The Python
+readers accept both forms; the C library reads only its own.
+
+A merge keeps the attributes of each test with that test, and writes the JSON
+form.  That form cannot hold binary values from the C library, so they are left
+out with a ``MergeLossWarning``.
+
+.. versionchanged:: 0.3.3
+   Before, merging files of the same design could put the attributes on the
+   wrong test, or drop them.  A merged file does not show this and cannot be
+   repaired: merge the original files again.
 
 -----
 

@@ -447,8 +447,9 @@ The state of a row is the first of these that applies:
      - The row, or all the coverage it names, is deferred.
    * - ``not_run``
      - yes
-     - A test in ``tests`` is not in the database, or the row has only
-       must-fail tests and one of them is not.
+     - A test in ``tests`` is not in the database or was
+       :ref:`skipped <closure-skipped>`, or the row has only must-fail tests
+       and that is so for one of them.
    * - ``open``
      - yes
      - The tests ran as expected, but a bin is neither hit nor waived.
@@ -477,12 +478,56 @@ A test with several runs (seeds) has failed if any run failed.  The name
 ``smoke`` also stands for runs called ``smoke_1``, ``smoke_42`` and so on,
 unless a run is called exactly ``smoke``.
 
+.. _closure-skipped:
+
+Skipped tests
+~~~~~~~~~~~~~
+
+.. versionchanged:: 0.3.3
+   A skipped test counted as passed when its status was ``OK``.
+
+A skipped test has not run, so its row is ``not_run`` and blocks its gate.  A
+test record stands for a skipped test when its status is ``MISSING``, or when
+its attribute ``pssunit.status`` is ``skip``.  ``pssc test`` up to 0.8.0 writes
+the second form, with the status ``OK``.  In Python,
+``covsight.core.conversion.is_skipped_test(node)`` tells for one record.
+
+* When a name in the plan stands for several tests or seeds, each of them must
+  have run.  One that was only ever skipped makes the row ``not_run``.
+* If a test has both a skipped record and a real run under the same name, the
+  real run counts.
+* A failure comes first: if one test failed and another was skipped, the row is
+  ``failing``.
+* For ``must_fail_tests``, one that passed makes the row ``failing``, also
+  beside a skipped one.  Without that, a skipped one has not shown its bug, and
+  counts as not run.  If the row also has ``tests`` that passed, this does not
+  block it, but the reason says ``must-fail test not run``.
+* Hits recorded for a skipped test do not count, and ``result.notes`` says so.
+
+The reason tells a skipped test from one that is not in the database:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - ``row.reason``
+     - Meaning
+   * - ``not run: smoke``
+     - No such test is in the database.
+   * - ``not run: smoke (skipped)``
+     - The test was skipped.
+   * - ``not run: smoke_* (skipped: smoke_b)``
+     - Of the tests that match, ``smoke_b`` was skipped.
+
+In ``row.tests``, ``skipped`` is the number of skipped records, and
+``never_ran`` lists the tests that were only ever skipped.
+
 Bins
 ----
 
 A bin is ``hit`` when it has at least as many hits as its *at least* value.
-Hits from failing runs do not count if the database records hits per test.
-When it does not, and a run failed, the merged counts are used and
+Hits from failing runs and skipped tests do not count if the database records
+hits per test.  When it does not, and a run failed, the merged counts are used and
 ``result.notes`` says so.  Ignore, illegal, default and excluded bins are left
 out.
 
@@ -533,8 +578,9 @@ Moving from ``compute_closure``
 
 .. deprecated:: 0.3
    ``compute_closure``, ``TPStatus`` and ``stage_gate_status`` in
-   ``covsight.core.ncdb.testplan_closure``.  They still work, with the same
-   results as before, and the exports still take their list.
+   ``covsight.core.ncdb.testplan_closure``.  They still work, and the exports
+   still take their list.  Their results are as before, except that since
+   0.3.3 a test that was skipped has not run for them either.
 
 They look at tests only.  With ``evaluate_closure``:
 

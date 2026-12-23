@@ -91,6 +91,14 @@ structural layout (``schema_hash``) matches, falling back to the generic
    :member-order: bysource
    :undoc-members:
 
+The attributes of a test stay with that test, so a test that was skipped is
+still skipped in the merged database.
+
+.. versionchanged:: 0.3.3
+   Before, a merge of files of the same design could put the attributes on the
+   wrong test, or drop them.  Merge the original files again if a testplan is
+   judged by them.
+
 .. _ncdb-merge-losses:
 
 What a merge of different designs leaves out
