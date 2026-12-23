@@ -13,9 +13,11 @@ from covsight.core.api import ScopeTypeT
 from covsight.core.api import SourceInfo
 from covsight.core.api import SourceT
 from covsight.core.api import UCIS
+from covsight.core.api.enums.cover_flags import EXCLUDED
 from covsight.core.api.unimpl_error import UnimplError
 
 _ALL = 0xFFFFFFFFFFFFFFFF
+_EXCLUDED = int(EXCLUDED)
 
 #: Covergroup options copied from the first source (getter, setter).
 _CVG_OPTIONS = (
@@ -54,10 +56,14 @@ class DbMerger(object):
 
     Per-test contributions follow their test and their bins, whose numbers
     both change in the merge.
+
+    An exclusion counts as a flag: one made only in a later source is lost.
+    After a merge, ``lost_exclusions`` has the number of such bins per source.
     """
 
     def __init__(self):
         self.dst_db = None
+        self.lost_exclusions: List[int] = []
 
     def merge(self, dst_db, src_db_l: List[UCIS]):
         self.dst_db = dst_db
@@ -68,6 +74,7 @@ class DbMerger(object):
         self._item_moves: Dict[int, List[tuple]] = {
             i: [] for i, db in enumerate(src_db_l)
             if getattr(db, "_per_test_data", None)}
+        self.lost_exclusions = [0] * len(src_db_l)
         self._merge_children(dst_db, list(src_db_l))
         dst_nodes = self._merge_history_nodes(dst_db, src_db_l)
         if self._item_moves:
@@ -207,6 +214,10 @@ class DbMerger(object):
             cd.data = sum(ci.getCoverData().data for ci in present)
             srcinfo = next((ci.getSourceInfo() for ci in present
                             if ci.getSourceInfo() is not None), None)
+            if len(present) > 1 and not self._is_excluded(present[0]):
+                for i, ci in enumerate(cis):
+                    if ci is not None and self._is_excluded(ci):
+                        self.lost_exclusions[i] += 1
             dst.createNextCover(name, cd, self._srcinfo(srcinfo))
             merged.append(present)
 
@@ -229,6 +240,10 @@ class DbMerger(object):
                 if hasattr(ci, "getAttributes"):
                     for k, v in ci.getAttributes().items():
                         dst_ci.setAttribute(k, v)
+
+    @staticmethod
+    def _is_excluded(ci) -> bool:
+        return bool(int(ci.getCoverData().flags or 0) & _EXCLUDED)
 
     def _srcinfo(self, si) -> Optional[SourceInfo]:
         """``si`` with its file handle moved into the destination database."""

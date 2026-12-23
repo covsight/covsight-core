@@ -108,8 +108,32 @@ class SchemaDriftWarning(UserWarning):
     """The sources disagree on schema, so the slow merge path was taken."""
 
 
+class MergeLossWarning(UserWarning):
+    """The merged database leaves out something the sources have.
+
+    Not a :class:`SchemaDriftWarning`, so that silencing the message about the
+    slow path does not hide this one.
+    """
+
+
 class SchemaMismatch(ValueError):
     """The sources disagree on schema and the caller disallowed the fallback."""
+
+
+def _shorten(items: List[str], limit: int, sep: str) -> str:
+    """Join *items*; past *limit*, say how many more there are."""
+    shown = sep.join(items[:limit])
+    more = len(items) - limit
+    return shown if more <= 0 else "%s%sand %d more" % (shown, sep, more)
+
+
+def _count(n: int, noun: str) -> str:
+    return "%d %s%s" % (n, noun, "" if n == 1 else "s")
+
+
+def _per_source(found: List[Tuple[str, str]]) -> str:
+    """``a.cdb: W-1; b.cdb: W-2`` for (path, what it has) pairs."""
+    return _shorten(["%s: %s" % pair for pair in found], 10, "; ")
 
 
 class NcdbMerger:
@@ -137,6 +161,15 @@ class NcdbMerger:
             object graph, which is roughly two orders of magnitude slower
             (measured 129.7 s against 1.9 s for 16 runs of a 1.2M-bin design).
             The fallback warns rather than degrading silently.
+
+            It also keeps less.  A merge of different designs leaves out the
+            waivers (also when all sources have the same ones), testplans that
+            differ, formal results, attributes of the database itself, the
+            recorded test runs, issues, and the exclusion of a bin that the
+            first source with that bin does not exclude.  Each kind of loss
+            gives one :class:`MergeLossWarning` that names the databases.
+            Testplans that differ are left out, with that warning, when the
+            schemas match too, unless they have the same ``source_file``.
         """
         if not sources:
             raise ValueError("No source files provided")
@@ -366,7 +399,8 @@ class NcdbMerger:
         out_db = MemUCIS()
 
         # Copies the history nodes too
-        DbMerger().merge(out_db, dbs)
+        merger = DbMerger()
+        merger.merge(out_db, dbs)
 
         # Add MERGE node
         merge_node = self._make_merge_node(target, sources)
@@ -381,10 +415,73 @@ class NcdbMerger:
         if testplan_bytes is not None:
             out_db._testplan = Testplan.from_bytes(testplan_bytes)
 
+        for message in self._cross_schema_losses(
+                sources, dbs, merger.lost_exclusions):
+            warnings.warn(message, MergeLossWarning, stacklevel=3)
+
         NcdbWriter().write(out_db, target)
 
         for db in dbs:
             db.close()
+
+    def _cross_schema_losses(self, sources, dbs, lost_exclusions) -> List[str]:
+        """One message per kind of data that the cross-schema path leaves out.
+
+        Testplans are not among them: `_merge_testplans` reports those.
+        """
+        still = "The source databases still have them."
+        waivers = [[w.id for w in db._waivers.waivers]
+                   if getattr(db, "_waivers", None) else [] for db in dbs]
+        attributes = [sorted(db.getAttributes()) for db in dbs]
+        issues = [[i.id for i in db._issues.issues()]
+                  if getattr(db, "_issues", None) else [] for db in dbs]
+
+        def _total(lists, noun):
+            return _count(sum(map(len, lists)), noun)
+
+        def _ids(ids):
+            return _shorten([i or "(no id)" for i in ids], 5, ", ")
+
+        def _bins(n):
+            return _count(n, "bin")
+
+        # (what is lost, how much per source, how to say it, what to do)
+        losses = (
+            (_total(waivers, "waiver"), waivers, _ids,
+             "Bins they cover count as not hit. To apply waivers to the merged "
+             "database, pass a waiver file to the command that reads it, such "
+             "as 'covsight show gaps --waivers FILE'."),
+            ("exclusions", lost_exclusions, _bins,
+             "These bins count again, because the first database that has them "
+             "does not exclude them."),
+            ("formal results",
+             [len(getattr(db, "_formal_data", None) or ()) for db in dbs],
+             _bins, still),
+            (_total(attributes, "database attribute"), attributes, _ids, still),
+            ("the recorded test runs",
+             [self._recorded_runs(src) for src in sources],
+             lambda n: _count(n, "run"), still),
+            (_total(issues, "issue"), issues, _ids, still),
+        )
+        return [
+            "Merging databases of different designs leaves out %s (%s). %s" % (
+                what,
+                _per_source([(src, describe(x))
+                             for src, x in zip(sources, per_source) if x]),
+                advice)
+            for what, per_source, describe, advice in losses
+            if any(per_source)]
+
+    def _recorded_runs(self, path: str) -> int:
+        """How many test runs the v2 history of *path* records."""
+        from .test_stats import TestStatsTable
+        if self._read_manifest(path).history_format != HISTORY_FORMAT_V2:
+            return 0
+        with zipfile.ZipFile(path, "r") as zf:
+            if MEMBER_TEST_STATS not in zf.namelist():
+                return 0
+            stats = TestStatsTable.deserialize(zf.read(MEMBER_TEST_STATS))
+        return sum(entry.total_runs for entry in stats._entries)
 
     # ── v2 binary history merge ───────────────────────────────────────────
 
@@ -603,6 +700,7 @@ class NcdbMerger:
         newest = None         # (import_timestamp, raw_bytes)
         contents = []         # distinct plans, without the two keys above
         source_files = []     # distinct, in source order
+        found = []            # (database, its plan's source_file)
         for src in sources:
             with zipfile.ZipFile(src, "r") as zf:
                 if MEMBER_TESTPLAN not in zf.namelist():
@@ -611,6 +709,7 @@ class NcdbMerger:
             content = _json.loads(raw)
             source_file = content.pop("source_file", "")
             timestamp = content.pop("import_timestamp", "")
+            found.append((src, source_file or "a plan without a file name"))
             if newest is None or timestamp > newest[0]:
                 newest = (timestamp, raw)
             if content not in contents:
@@ -622,9 +721,10 @@ class NcdbMerger:
         if len(contents) == 1 or (len(source_files) == 1 and not identical_only):
             return newest[1]
         warnings.warn(
-            f"Merging databases with different testplans "
-            f"({source_files}); testplan omitted from output.",
-            stacklevel=4,
+            "Merging databases with different testplans leaves the testplan "
+            "out (%s). To judge the merged database by a plan, name the plan: "
+            "'covsight testplan closure --testplan PATH'." % _per_source(found),
+            MergeLossWarning, stacklevel=4,
         )
         return None
 
