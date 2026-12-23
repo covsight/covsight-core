@@ -20,6 +20,23 @@ _STATUS = {
 }
 
 
+#: Attribute in which the PSS test runner (``pssc test``) says how a test ended.
+PSSUNIT_STATUS = "pssunit.status"
+
+
+def is_skipped_test(node) -> bool:
+    """Whether the test record *node* stands for a test that was skipped.
+
+    Such a test did not run, so it neither passed nor failed.  Its status is
+    ``MISSING``, or its attribute ``pssunit.status`` is ``skip``: files written
+    by ``pssc test`` up to 0.8.0 give a skipped test the status ``OK``.
+    """
+    if node.getTestStatus() == TestStatusT.MISSING:
+        return True
+    get = getattr(node, "getAttribute", None)
+    return get is not None and get(PSSUNIT_STATUS) == "skip"
+
+
 def parse_test_status(status: Union[str, bool, TestStatusT]) -> TestStatusT:
     """Accepts a TestStatusT, a bool (pass/fail) or a name such as
     ``ok``/``pass``/``fail``/``error``/``fatal`` (case-insensitive)."""

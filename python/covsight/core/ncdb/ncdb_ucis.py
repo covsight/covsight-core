@@ -505,7 +505,13 @@ class NcdbUCIS(MemUCIS):
 
     def historyNodes(self, kind: HistoryNodeKind):
         self._ensure_history()
+        if not self._loaded_scopes and self._history_has_attributes():
+            self._ensure_scopes()       # the attributes are read with these
         return super().historyNodes(kind)
+
+    def _history_has_attributes(self) -> bool:
+        data = self._zf_cache.get(MEMBER_ATTRS, b'')
+        return data[:4] == b"NATR" or b'"history":[{' in data.replace(b" ", b"")
 
     def createHistoryNode(self, *args, **kwargs):
         self._ensure_history()

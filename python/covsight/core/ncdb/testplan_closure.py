@@ -8,7 +8,8 @@ stage-level gate conditions.
 .. deprecated:: 0.3.0
    This module judges a testpoint on its tests alone.  New code should use
    :func:`covsight.core.ncdb.closure.evaluate_closure`, which also looks at
-   coverage bins and waivers.  The functions here keep their results.
+   coverage bins and waivers.  The functions here keep their results, except
+   that since 0.3.3 a skipped test counts as not run.
 """
 from __future__ import annotations
 
@@ -16,7 +17,9 @@ import fnmatch
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
+
+from covsight.core.conversion.test_info import is_skipped_test
 
 from .testplan import Testplan, Testpoint, iter_testpoints
 
@@ -30,7 +33,7 @@ class TPStatus(Enum):
     CLOSED        = "CLOSED"         # all mapped tests passed
     PARTIAL       = "PARTIAL"        # some passed, some failed
     FAILING       = "FAILING"        # all mapped tests ran and failed
-    NOT_RUN       = "NOT_RUN"        # none of the mapped tests appear in the DB
+    NOT_RUN       = "NOT_RUN"        # none of the mapped tests ran, or one was skipped
     NA            = "N/A"            # testpoint intentionally unmapped (na=True)
     UNIMPLEMENTED = "UNIMPLEMENTED"  # tests list is empty
 
@@ -57,6 +60,8 @@ class TestpointResult:
     pass_count:       int = 0
     fail_count:       int = 0
     coverage_results: List[CoverageResult] = field(default_factory=list)
+    #: Mapped tests that were only ever skipped; not in ``matched_tests``.
+    skipped_tests:    List[str] = field(default_factory=list)
 
 
 def compute_coverage_binding(testpoint: Testpoint, db) -> List[CoverageResult]:
@@ -112,6 +117,23 @@ def compute_coverage_binding(testpoint: Testpoint, db) -> List[CoverageResult]:
     return results
 
 
+def _runs_of_skipped(db) -> Dict[str, Tuple[int, int]]:
+    """Names with a skipped test record -> passed and failed runs on record."""
+    from covsight.core.api import HistoryNodeKind, TestStatusT
+    try:
+        nodes = list(db.historyNodes(HistoryNodeKind.TEST))
+    except Exception:       # a database with run statistics only
+        return {}
+    skipped = {n.getLogicalName(): (0, 0) for n in nodes if is_skipped_test(n)}
+    for node in nodes:
+        name = node.getLogicalName()
+        if name in skipped and not is_skipped_test(node):
+            ok = node.getTestStatus() == TestStatusT.OK
+            passed, failed = skipped[name]
+            skipped[name] = (passed + ok, failed + (not ok))
+    return skipped
+
+
 def compute_closure(testplan: Testplan, db,
                     waivers=None) -> List[TestpointResult]:
     """Compute pass/fail closure for every testpoint against *db*.
@@ -123,6 +145,9 @@ def compute_closure(testplan: Testplan, db,
        Use :func:`covsight.core.ncdb.closure.evaluate_closure`.  This function
        looks at tests only: unhit bins, waivers, must-fail tests and deferrals
        do not change its result.
+
+    A mapped test that was skipped, and has no run under the same name, makes
+    the testpoint ``NOT_RUN`` unless another of its tests failed.
 
     Args:
         testplan: The testplan to evaluate.
@@ -161,6 +186,8 @@ def compute_closure(testplan: Testplan, db,
                 name = node.getLogicalName()
                 try:
                     from covsight.core.api import TestStatusT
+                    if is_skipped_test(node):
+                        continue
                     if node.getTestStatus() == TestStatusT.OK:
                         test_pass[name] = test_pass.get(name, 0) + 1
                     else:
@@ -169,6 +196,17 @@ def compute_closure(testplan: Testplan, db,
                     test_pass[name] = test_pass.get(name, 0) + 1
         except Exception:
             pass
+
+    # The run statistics have no status for a skipped test, so one can be in
+    # there as a pass.  For a test that was skipped, count its records instead.
+    never: List[str] = []
+    for name, (passed, failed) in _runs_of_skipped(db).items():
+        test_pass.pop(name, None)
+        test_fail.pop(name, None)
+        if passed or failed:
+            test_pass[name], test_fail[name] = passed, failed
+        else:
+            never.append(name)
 
     results: List[TestpointResult] = []
     for tp in iter_testpoints(testplan):
@@ -180,6 +218,7 @@ def compute_closure(testplan: Testplan, db,
             continue
 
         matched: List[str] = []
+        never_ran: List[str] = []
         passes = fails = 0
 
         for pattern in tp.tests:
@@ -189,6 +228,9 @@ def compute_closure(testplan: Testplan, db,
                 passes += test_pass.get(pattern, 0)
                 fails  += test_fail.get(pattern, 0)
                 continue
+            if pattern in never:
+                never_ran.append(pattern)
+                continue
             # Seed-suffix strip
             stripped = re.sub(r'_\d+$', '', pattern)
             if stripped != pattern and (stripped in test_pass or stripped in test_fail):
@@ -196,16 +238,21 @@ def compute_closure(testplan: Testplan, db,
                 passes += test_pass.get(stripped, 0)
                 fails  += test_fail.get(stripped, 0)
                 continue
+            if stripped in never:
+                never_ran.append(stripped)
+                continue
             # Wildcard prefix
             if pattern.endswith('_*'):
                 prefix = pattern[:-1]
+                never_ran += [t for t in never if t.startswith(prefix)
+                              and t not in never_ran]
                 for tname in list(test_pass) + [t for t in test_fail if t not in test_pass]:
                     if tname.startswith(prefix) and tname not in matched:
                         matched.append(tname)
                         passes += test_pass.get(tname, 0)
                         fails  += test_fail.get(tname, 0)
 
-        if not matched:
+        if not matched or (never_ran and not fails):
             status = TPStatus.NOT_RUN
         elif fails == 0:
             status = TPStatus.CLOSED
@@ -216,7 +263,8 @@ def compute_closure(testplan: Testplan, db,
 
         cov_results = compute_coverage_binding(tp, db)
         results.append(TestpointResult(tp, status, matched, passes, fails,
-                                        coverage_results=cov_results))
+                                        coverage_results=cov_results,
+                                        skipped_tests=never_ran))
 
     return results
 

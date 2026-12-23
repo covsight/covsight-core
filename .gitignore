@@ -12,6 +12,8 @@ build/
 # the C migration tests read them and they cannot be regenerated in CI
 # because they intentionally carry the pre-3.0 JSON manifest format.
 !tests/compat/golden/*.cdb
+# Written by a released pssc; they show how it records a skipped test.
+!tests/ncdb/data/*.cdb
 # Small synthetic databases shipped with the package (see its README.md).
 !python/covsight/core/testdata/*.cdb
 packages/

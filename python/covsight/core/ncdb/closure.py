@@ -10,7 +10,7 @@ The state of a row is the first of these that applies (:class:`RowState`):
 2. ``error``      -- a coverage name is not in the database.
 3. ``failing``    -- a mapped test failed, or a must-fail test passed.
 4. ``deferred``   -- the row, or all the coverage it names, is put off.
-5. ``not_run``    -- a mapped test is not in the database.
+5. ``not_run``    -- a mapped test is not in the database, or was skipped.
 6. ``open`` / ``closed`` / ``tests_only`` -- the row has tests.
 7. ``must_fail``  -- its must-fail tests failed, as expected.
 8. ``no_test``    -- nothing shows what the row asks for.
@@ -32,6 +32,7 @@ from typing import Dict, List, Optional, Tuple
 from covsight.core.api import (CoverTypeT, HistoryNodeKind, ScopeTypeT,
                                TestStatusT)
 from covsight.core.api.enums.cover_flags import EXCLUDED
+from covsight.core.conversion.test_info import is_skipped_test
 
 from .dfs_util import _is_toggle_pair, local_bin_indices, scope_bin_count
 from .testplan import Testplan, Testpoint, iter_testpoints
@@ -76,11 +77,23 @@ class TestVerdict:
     runs:      List[str] = field(default_factory=list)  # names in the database
     passed:    int = 0      # number of runs
     failed:    int = 0
+    skipped:   int = 0      # records of a skipped test; these are not runs
+    #: Names in ``runs`` that were only ever skipped.
+    never_ran: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {"name": self.name, "status": self.status,
                 "must_fail": self.must_fail, "runs": list(self.runs),
-                "passed": self.passed, "failed": self.failed}
+                "passed": self.passed, "failed": self.failed,
+                "skipped": self.skipped, "never_ran": list(self.never_ran)}
+
+    def _not_run_text(self) -> str:
+        """The name, and which of its tests were skipped rather than absent."""
+        if not self.never_ran:
+            return self.name
+        if self.never_ran == [self.name]:
+            return f"{self.name} (skipped)"
+        return f"{self.name} (skipped: {_some(self.never_ran)})"
 
 
 @dataclass
@@ -537,13 +550,19 @@ def _kind_name(nodes, bins) -> str:
 # ── Tests ─────────────────────────────────────────────────────────────────
 
 class _Runs:
-    """The test runs of a database: pass and fail counts by name."""
+    """The test runs of a database: pass and fail counts by name.
+
+    A test that was skipped has a name here, but no run.
+    """
 
     def __init__(self, db):
         self.passed: Dict[str, int] = {}
         self.failed: Dict[str, int] = {}
+        self.skipped: Dict[str, int] = {}
         #: Position in the history -> name, for runs that failed.
         self.failed_at: Dict[int, str] = {}
+        #: The same for tests that were skipped.
+        self.skipped_at: Dict[int, str] = {}
         #: Failed names known only from the run statistics.
         self.failed_elsewhere: List[str] = []
 
@@ -551,7 +570,11 @@ class _Runs:
             if node.getKind() != HistoryNodeKind.TEST:
                 continue
             name = node.getLogicalName()
-            if node.getTestStatus() == TestStatusT.OK:
+            if is_skipped_test(node):
+                self._add(name, 0, 0)
+                self.skipped[name] = self.skipped.get(name, 0) + 1
+                self.skipped_at[i] = name
+            elif node.getTestStatus() == TestStatusT.OK:
                 self._add(name, 1, 0)
             else:
                 self._add(name, 0, 1)
@@ -592,33 +615,43 @@ class _Runs:
         """A test with any failed run has failed.
 
         A wildcard can mean several tests: one that failed fails them all, and
-        for must-fail tests, one that passed is what matters.
+        for must-fail tests, one that passed is what matters.  After that, one
+        test or seed that was only ever skipped makes the name ``not_run``.
         """
         groups = self._groups(name)
         runs = [n for g in groups for n in g]
         passed = sum(self.passed[n] for n in runs)
         failed = sum(self.failed[n] for n in runs)
-        each = [any(self.failed[n] for n in g) for g in groups]
-        if not each:
-            status = "not_run"
-        elif all(each) if must_fail else any(each):
-            status = "failed"
-        else:
+        skipped = sum(self.skipped.get(n, 0) for n in runs)
+        never_ran = [n for n in runs if n in self.skipped
+                     and not self.passed[n] and not self.failed[n]]
+        # One entry per test that ran: whether it failed.
+        each = [any(self.failed[n] for n in g) for g in groups
+                if not all(n in never_ran for n in g)]
+        if must_fail and not all(each):
             status = "passed"
-        return TestVerdict(name, status, must_fail, runs, passed, failed)
+        elif not must_fail and any(each):
+            status = "failed"
+        elif never_ran or not each:
+            status = "not_run"
+        else:
+            status = "failed" if must_fail else "passed"
+        return TestVerdict(name, status, must_fail, runs, passed, failed,
+                           skipped, never_ran)
 
 
 def _leave_out_failing(db, cov: _Coverage, runs: _Runs, notes: List[str]):
     """Set the bins' ``count`` to the hits that passing runs account for."""
-    if not runs.failed_at and not runs.failed_elsewhere:
+    if not (runs.failed_at or runs.skipped_at or runs.failed_elsewhere):
         return
+    not_counted = {**runs.failed_at, **runs.skipped_at}
     passing = [0] * cov.total_flat
     failing = [0] * cov.total_flat
     recorded = set()
     for run, index, count in _per_run_hits(db, cov.total_flat):
         if 0 <= index < cov.total_flat:
             recorded.add(run)
-            (failing if run in runs.failed_at else passing)[index] += count
+            (failing if run in not_counted else passing)[index] += count
 
     unknown = [name for i, name in runs.failed_at.items() if i not in recorded]
     unknown += runs.failed_elsewhere
@@ -634,6 +667,10 @@ def _leave_out_failing(db, cov: _Coverage, runs: _Runs, notes: List[str]):
     if left_out:
         notes.append(f"hits of {_count(len(left_out), 'failing run')} do not "
                      f"count for closure: {_some(left_out)}")
+    left_out = [name for i, name in runs.skipped_at.items() if i in recorded]
+    if left_out:
+        notes.append(f"hits recorded for {_count(len(left_out), 'skipped test')}"
+                     f" do not count for closure: {_some(left_out)}")
 
 
 def _per_run_hits(db, total: int):
@@ -753,8 +790,8 @@ def _state_of(row: ClosureRow) -> Tuple[RowState, str]:
         return RowState.DEFERRED, "; ".join(
             f"{name}: {why}" for name, why in row.deferred_coverage.items())
 
-    absent = [t.name for t in tests if t.status == "not_run"]
-    must_absent = [t.name for t in must if t.status == "not_run"]
+    absent = [t._not_run_text() for t in tests if t.status == "not_run"]
+    must_absent = [t._not_run_text() for t in must if t.status == "not_run"]
     if absent or (must_absent and not tests):
         return RowState.NOT_RUN, f"not run: {_some(absent or must_absent)}"
 
