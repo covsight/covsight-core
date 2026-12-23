@@ -21,16 +21,31 @@ import {
   TOGGLE_BIN_0_TO_1,
   TOGGLE_BIN_1_TO_0,
 } from './constants.js';
+import type { CoverItemTypeRun } from './coverItemTypesReader.js';
 import { StringTable } from './stringTable.js';
 import { readVarint } from './varint.js';
 
+/** What other members say about single bins, by bin index in scope tree order. */
+export interface BinDetails {
+  types: readonly CoverItemTypeRun[];
+  flags: ReadonlyMap<number, number>;
+}
+
 export class ScopeTreeReader {
+  /** Index of the next bin, over the whole tree: a scope's own bins come before those of its children. */
+  private binIndex = 0;
+  /** First entry of `binDetails.types` that does not end before `binIndex`. */
+  private typeRun = 0;
+
   constructor(
     private readonly strings: StringTable,
     private readonly fileHandles: FileHandle[],
+    private readonly binDetails: BinDetails = { types: [], flags: new Map() },
   ) {}
 
   read(buf: Uint8Array, parent: MemScope, countsIter: Iterator<bigint>): void {
+    this.binIndex = 0;
+    this.typeRun = 0;
     let offset = 0;
     while (offset < buf.length) {
       offset = this.readScope(buf, offset, parent, countsIter);
@@ -48,8 +63,10 @@ export class ScopeTreeReader {
       const nameResult = readVarint(buf, offset);
       offset += nameResult.bytesRead;
       const scope = parent.addChildScope(new MemScope(parent, ScopeTypeT.BRANCH, this.strings.get(Number(nameResult.value))));
-      scope.createToggleBin(TOGGLE_BIN_0_TO_1, readCount(countsIter), 0n);
-      scope.createToggleBin(TOGGLE_BIN_1_TO_0, readCount(countsIter), 0n);
+      for (const name of [TOGGLE_BIN_0_TO_1, TOGGLE_BIN_1_TO_0]) {
+        const item = scope.createToggleBin(name, readCount(countsIter), 0n);
+        item.flags = this.nextFlags(item.coverType);
+      }
       return offset;
     }
     if (marker !== SCOPE_MARKER_REGULAR) {
@@ -141,14 +158,15 @@ export class ScopeTreeReader {
       for (let i = 0; i < itemCount; i += 1) {
         const itemNameResult = readVarint(buf, offset);
         offset += itemNameResult.bytesRead;
-        scope.addCoverItem(
-          new MemCoverItem(
-            coverType,
-            this.strings.get(Number(itemNameResult.value)),
-            new CoverData(readCount(countsIter), atLeast),
-            new CoverIndex(scope.scopeIdx, scope.numCoverItems()),
-          ),
+        const own = this.ownType();
+        const item = new MemCoverItem(
+          own?.coverType ?? coverType,
+          this.strings.get(Number(itemNameResult.value)),
+          new CoverData(readCount(countsIter), own?.atLeast ?? atLeast, own?.goal ?? 0n),
+          new CoverIndex(scope.scopeIdx, scope.numCoverItems()),
         );
+        item.flags = this.nextFlags(item.coverType);
+        scope.addCoverItem(item);
       }
     }
 
@@ -156,6 +174,24 @@ export class ScopeTreeReader {
       offset = this.readScope(buf, offset, scope, countsIter);
     }
     return offset;
+  }
+
+  /** The next bin's own type, "at least" and goal, if they differ from its scope's. */
+  private ownType(): CoverItemTypeRun | undefined {
+    const { types } = this.binDetails;
+    let run = types[this.typeRun];
+    while (run && run.end <= this.binIndex) {
+      this.typeRun += 1;
+      run = types[this.typeRun];
+    }
+    return run && run.start <= this.binIndex ? run : undefined;
+  }
+
+  /** The next bin's flags; moves on to the bin after it. */
+  private nextFlags(coverType: number): number {
+    const flags = this.binDetails.flags.get(this.binIndex) ?? COVER_TYPE_DEFAULTS.get(coverType)?.[0] ?? 0;
+    this.binIndex += 1;
+    return flags;
   }
 
   private fixupDuLinks(root: MemScope): void {

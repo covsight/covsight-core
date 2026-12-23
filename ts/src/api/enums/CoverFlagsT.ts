@@ -4,9 +4,21 @@ export const CoverFlagsT = Object.freeze({
   IS_VECTOR: 0x00000004,
   HAS_GOAL: 0x00000008,
   HAS_WEIGHT: 0x00000010,
+  EXCLUDE_PRAGMA: 0x00000020,
+  EXCLUDE_FILE: 0x00000040,
+  EXCLUDE_INST: 0x00000080,
+  EXCLUDE_AUTO: 0x00000100,
+  ENABLED: 0x00000200,
   HAS_LIMIT: 0x00000400,
   HAS_COUNT: 0x00000800,
   IS_COVERED: 0x00001000,
+  UOR_SAFE_COVERITEM: 0x00002000,
+  CLEAR_PRAGMA: 0x00004000,
+  COVERFLAG_MARK: 0x08000000,
 } as const);
 
 export type CoverFlagsTValue = typeof CoverFlagsT[keyof typeof CoverFlagsT];
+
+/** The flags that each mean "this bin is excluded". */
+export const EXCLUDED =
+  CoverFlagsT.EXCLUDE_PRAGMA | CoverFlagsT.EXCLUDE_FILE | CoverFlagsT.EXCLUDE_INST | CoverFlagsT.EXCLUDE_AUTO;

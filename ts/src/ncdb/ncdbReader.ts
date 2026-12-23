@@ -2,6 +2,8 @@ import JSZip from 'jszip';
 import type { MemUCIS } from '../mem/MemUCIS.js';
 import {
   MEMBER_COUNTS,
+  MEMBER_COVERITEM_FLAGS,
+  MEMBER_COVERITEM_TYPES,
   MEMBER_CROSS,
   MEMBER_DESIGN_UNITS,
   MEMBER_HISTORY,
@@ -15,11 +17,14 @@ import {
   NCDB_FORMAT,
 } from './constants.js';
 import { CountsReader } from './countsReader.js';
+import { CoverItemFlagsReader } from './coverItemFlagsReader.js';
+import { CoverItemTypesReader } from './coverItemTypesReader.js';
 import { CrossReader } from './crossReader.js';
 import { DesignUnitsReader } from './designUnitsReader.js';
 import { HistoryReader } from './historyReader.js';
 import { IssueSet } from './IssueSet.js';
 import { IssuesHistoryReader } from './issuesHistoryReader.js';
+import { ManifestReader } from './manifestReader.js';
 import { ScopeTreeReader } from './scopeTreeReader.js';
 import { SourcesReader } from './sourcesReader.js';
 import { StringTable } from './stringTable.js';
@@ -41,7 +46,7 @@ export class NcdbReader {
     if (!manifestEntry) {
       throw new Error('Missing manifest.json in NCDB file');
     }
-    const manifest = JSON.parse(await manifestEntry.async('string')) as { format?: string };
+    const manifest = new ManifestReader().read(await manifestEntry.async('uint8array'));
     if (manifest.format !== NCDB_FORMAT) {
       throw new Error(`Expected format ${NCDB_FORMAT}, got ${manifest.format}`);
     }
@@ -53,9 +58,15 @@ export class NcdbReader {
     }
     const strings = StringTable.read(await stringsEntry.async('uint8array'));
     const fileHandles = zip.file(MEMBER_SOURCES)
-      ? new SourcesReader().readToArray(await zip.file(MEMBER_SOURCES)!.async('string'), db)
+      ? new SourcesReader().readToArray(await zip.file(MEMBER_SOURCES)!.async('uint8array'), db)
       : [];
-    new ScopeTreeReader(strings, fileHandles).read(
+    const typesEntry = zip.file(MEMBER_COVERITEM_TYPES);
+    const flagsEntry = zip.file(MEMBER_COVERITEM_FLAGS);
+    const binDetails = {
+      types: typesEntry ? new CoverItemTypesReader().read(await typesEntry.async('uint8array')) : [],
+      flags: flagsEntry ? new CoverItemFlagsReader().read(await flagsEntry.async('uint8array')) : new Map<number, number>(),
+    };
+    new ScopeTreeReader(strings, fileHandles, binDetails).read(
       await treeEntry.async('uint8array'),
       db,
       new CountsReader().decode(await countsEntry.async('uint8array')),
@@ -86,7 +97,7 @@ export class NcdbReader {
     }
     const historyEntry = zip.file(MEMBER_HISTORY);
     if (historyEntry) {
-      new HistoryReader().read(await historyEntry.async('string'), db);
+      new HistoryReader().read(await historyEntry.async('uint8array'), db);
     }
   }
 
