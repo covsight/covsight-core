@@ -38,6 +38,7 @@ from .constants import (
     MEMBER_ATTRS, MEMBER_TAGS, MEMBER_PROPERTIES,
     MEMBER_TOGGLE, MEMBER_FSM, MEMBER_CROSS, MEMBER_DESIGN_UNITS,
     MEMBER_CONTRIB_DIR, MEMBER_FORMAL, MEMBER_COVERITEM_SOURCES, MEMBER_COVERITEM_TYPES,
+    MEMBER_COVERITEM_FLAGS,
     MEMBER_TEST_REGISTRY, MEMBER_TEST_STATS,
     MEMBER_BUCKET_INDEX, MEMBER_CONTRIB_INDEX, MEMBER_SQUASH_LOG,
     HISTORY_BUCKET_DIR, HISTORY_FORMAT_V2,
@@ -607,7 +608,11 @@ class NcdbUCIS(MemUCIS):
         self._du_index = DesignUnitsReader().build_index(du_data, self)
         DesignUnitsReader().link_instances(du_data, self)
         from .coveritem_types import CoveritemTypesReader
+        # Types first: flag defaults depend on each item's cover type.
         CoveritemTypesReader().apply(self, data.get(MEMBER_COVERITEM_TYPES, b''))
+        from .coveritem_flags import CoveritemFlagsReader
+        CoveritemFlagsReader().deserialize(
+            data.get(MEMBER_COVERITEM_FLAGS, b''), self)
         from .coveritem_sources import CoveritemSourcesReader
         CoveritemSourcesReader().apply(
             self, data.get(MEMBER_COVERITEM_SOURCES, b''), file_handles)

@@ -810,8 +810,10 @@ def evaluate_closure(testplan: Testplan, db,
         A :class:`ClosureResult`.
     """
     if waivers is None:
+        # NcdbReader returns a MemUCIS, which has no getWaivers().
         stored = getattr(db, "getWaivers", None)
-        waivers = (stored() if stored else None) or WaiverSet()
+        waivers = stored() if stored else getattr(db, "_waivers", None)
+        waivers = waivers or WaiverSet()
     if at is None:
         at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 

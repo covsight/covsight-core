@@ -55,8 +55,9 @@ def export_junit_xml(
 
     Each testplan row becomes a ``<testcase>``.  A row that blocks its stage
     gate gets a ``<failure>`` whose ``type`` is the row's state (an ``<error>``
-    if the plan names unknown coverage).  Deferred and N/A rows get
-    ``<skipped>``; the others pass.  The reason is in the message.
+    if the plan names unknown coverage).  Deferred, must-fail and N/A rows
+    get ``<skipped>``: they pass the gate but are not done.  The others pass.
+    The reason is in the message.
 
     For a ``compute_closure`` list, FAILING and PARTIAL get a ``<failure>``,
     NOT_RUN gets ``<skipped>``, and CLOSED is a plain pass.
@@ -394,7 +395,7 @@ def _closure_junit(result: ClosureResult, output_path: str,
             tag = "error" if row.state is RowState.ERROR else "failure"
             ET.SubElement(tc, tag, message=message,
                           type=row.state.value).text = _xml(_row_detail(row))
-        elif row.state in (RowState.DEFERRED, RowState.NA):
+        elif row.state in (RowState.DEFERRED, RowState.MUST_FAIL, RowState.NA):
             tag = "skipped"
             ET.SubElement(tc, tag, message=message)
         else:

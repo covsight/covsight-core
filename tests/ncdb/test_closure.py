@@ -8,9 +8,11 @@ import pytest
 from covsight.core.api import (CoverData, CoverTypeT,
                                HistoryNodeKind, ScopeTypeT, SourceT, TestData,
                                TestStatusT)
+from covsight.core.api.enums.cover_flags import CoverFlagsT
 from covsight.core.mem import MemUCIS
 from covsight.core.ncdb.closure import RowState, evaluate_closure
 from covsight.core.ncdb.ncdb_merger import NcdbMerger
+from covsight.core.ncdb.ncdb_reader import NcdbReader
 from covsight.core.ncdb.ncdb_ucis import NcdbUCIS
 from covsight.core.ncdb.ncdb_writer import NcdbWriter
 from covsight.core.ncdb.testplan import (CoverageBinding, Goal, Testplan,
@@ -69,6 +71,9 @@ def judge(db, waivers=(), at=NOW, **row):
                               db, WaiverSet(list(waivers)), at)
     return result, result.rows[0]
 
+
+READERS = [pytest.param(NcdbUCIS, id="NcdbUCIS"),
+           pytest.param(lambda path: NcdbReader().read(path), id="NcdbReader")]
 
 POINTS = {"cp": [("a", 3), ("b", 0)], "low": [("c", 1, 2)]}
 
@@ -246,6 +251,37 @@ class TestWaivers:
         assert evaluate_closure(plan, db).rows[0].state is RowState.CLOSED
         assert (evaluate_closure(plan, db, WaiverSet()).rows[0].state
                 is RowState.OPEN)
+
+    @pytest.mark.parametrize("read", READERS)
+    def test_stored_waivers_apply_with_either_reader(self, db, tmp_path, read):
+        path = str(tmp_path / "w.cdb")
+        db._waivers = WaiverSet([waiver()])
+        NcdbWriter().write(db, path)
+        plan = Testplan(testpoints=[
+            Testpoint("row", "V1", tests=["t1"], coverage=[cov("cg_arb.cp")])])
+        result = evaluate_closure(plan, read(path))
+        assert result.rows[0].state is RowState.CLOSED
+        assert result.waivers[0].status == "applied"
+
+
+@pytest.mark.parametrize("read", READERS)
+def test_excluded_bin_is_left_out_with_either_reader(db, tmp_path, read):
+    """Also after a second write: NcdbUCIS used to drop the stored flags."""
+    path = str(tmp_path / "x.cdb")
+    group = next(iter(next(iter(db.scopes(ScopeTypeT.INSTANCE)))
+                      .scopes(ScopeTypeT.COVERGROUP)))
+    items = [i for p in group.scopes(ScopeTypeT.COVERPOINT)
+             for i in p.coverItems(CoverTypeT.CVGBIN)]
+    miss = next(i for i in items if i.getName() == "b")
+    miss.setCoverFlags(int(CoverFlagsT.EXCLUDE_PRAGMA))
+    NcdbWriter().write(db, path)
+    for _ in range(2):
+        opened = read(path)
+        result, row = judge(opened, tests=["t1"], coverage=["cg_arb.cp"])
+        assert row.state is RowState.CLOSED
+        assert "cg_arb.cp.b" not in [b.name for b in row.bins]
+        path = str(tmp_path / "again.cdb")
+        NcdbWriter().write(opened, path)
 
 
 # ── Hits of failing runs ──────────────────────────────────────────────────

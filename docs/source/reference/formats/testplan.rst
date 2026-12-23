@@ -388,7 +388,7 @@ Exporting results
      - warning
      - blocking rows
    * - ``must_fail``
-     - pass
+     - skipped
      - none
      - must-fail and deferred rows
    * - ``deferred``

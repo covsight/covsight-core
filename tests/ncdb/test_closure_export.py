@@ -68,10 +68,10 @@ class TestJunit:
                if tc.find("failure") is not None or tc.find("error") is not None}
         assert red == {r.name for r in result.rows if r.state.blocks}
         assert {n for n, tc in cases.items() if tc.find("skipped") is not None
-                } == {"deferred", "na"}
+                } == {"deferred", "must_fail", "na"}
         assert {k: suite.get(k) for k in
                 ("tests", "failures", "errors", "skipped")} == {
-            "tests": "10", "failures": "4", "errors": "1", "skipped": "2"}
+            "tests": "10", "failures": "4", "errors": "1", "skipped": "3"}
 
     def test_the_failure_says_why(self, result, tmp_path):
         failure = junit(result, tmp_path)[1]["open"].find("failure")
@@ -79,6 +79,10 @@ class TestJunit:
         assert failure.get("message") == (
             "open: 1 of 3 bins not hit: cg_arb.cp.b")
         assert "bin cg_arb.cp.b: 0 of 1 hits" in failure.text
+
+    def test_a_must_fail_row_is_skipped_with_its_reason(self, result, tmp_path):
+        skipped = junit(result, tmp_path)[1]["must_fail"].find("skipped")
+        assert skipped.get("message") == "must-fail: failed as expected: bad"
 
     def test_a_passing_row_keeps_its_facts(self, result, tmp_path):
         tc = junit(result, tmp_path)[1]["closed"]
