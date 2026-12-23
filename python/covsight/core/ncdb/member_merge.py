@@ -21,16 +21,20 @@ merges by the UCIS conflict rules.
 tool-applied and can legitimately differ between sources, so they union.
 ``coveritem_flags`` in particular carries exclusions and waivers -- dropping it
 silently changes closure numbers, which is why it gets a real merge rather than
-a copy.
+a copy.  The attributes of history nodes are not shared but belong to one run, so
+``attrs`` also needs to know the history of each source.
 
 Every function here takes a list of serialized member payloads (in source
 order) and returns one payload, so the merger stays a byte-level operation.
 """
 
 import json
+import warnings
+from collections import Counter
 
 from covsight.core.api.enums import merge_formal_statuses
 
+from .attrs import ANY_KIND, decode_attrs
 from .varint import encode_varint, decode_varint
 
 _FLAGS_VERSION = 1
@@ -177,57 +181,82 @@ def merge_tags(payloads) -> bytes:
 
 
 # --------------------------------------------------------------------------
-# attrs.bin -- union, first source wins a key collision
+# attrs.bin -- union; attributes of a test stay with that test
 # --------------------------------------------------------------------------
 
-def merge_attrs(payloads) -> bytes:
+def merge_attrs(payloads, history_kinds) -> bytes:
     """Union user-defined attributes across sources.
 
-    On a key collision the first source wins, which is arbitrary but
-    *deterministic* -- re-running a merge must not shuffle the answer.
+    Attributes of the design are shared: on a key collision the first source
+    wins, which is arbitrary but *deterministic* -- re-running a merge must not
+    shuffle the answer.  Attributes of history nodes belong to one run, so they
+    follow their node to its place in the merged history and never collide.
+
+    Args:
+        payloads: One attrs member per source, in source order; empty for a
+            source that has none.
+        history_kinds: Per source, the kind of each of its history nodes, in
+            the order in which the merged history takes them.
     """
-    scopes, coveritems, history = {}, {}, {}
-    global_attrs = {}
-    version = None
+    scopes, coveritems, history, global_attrs = {}, {}, {}, {}
+    decoded = {}            # runs of one design often have the same payload
+    bases = Counter()       # nodes of each kind in the sources before this one
 
-    for data in payloads:
-        if not data:
-            continue
-        try:
-            payload = json.loads(data.decode())
-        except (ValueError, UnicodeDecodeError):
-            continue
-        version = payload.get("version", version)
+    for data, kinds in zip(payloads, history_kinds):
+        payload = decoded.get(data)
+        if payload is None:
+            payload = decoded[data] = decode_attrs(data)
+            for entry in payload.get("scopes", []):
+                _merge_into(scopes.setdefault(entry["idx"], {}),
+                            entry.get("attrs", {}))
+            for entry in payload.get("coveritems", []):
+                key = (entry.get("scope_idx"), entry.get("ci_idx"))
+                _merge_into(coveritems.setdefault(key, {}),
+                            entry.get("attrs", {}))
+            _merge_into(global_attrs, payload.get("global", {}))
 
-        # v1 stored scope attrs under "entries"; v2 splits by object kind.
-        for entry in payload.get("entries", []) + payload.get("scopes", []):
-            _merge_into(scopes.setdefault(entry["idx"], {}),
-                        entry.get("attrs", {}))
-        for entry in payload.get("coveritems", []):
-            key = (entry.get("scope_idx"), entry.get("ci_idx"))
-            _merge_into(coveritems.setdefault(key, {}), entry.get("attrs", {}))
+        counts = Counter(kinds)
         for entry in payload.get("history", []):
-            _merge_into(history.setdefault(entry["idx"], {}),
-                        entry.get("attrs", {}))
-        _merge_into(global_attrs, payload.get("global", {}) or {})
+            index, kind = entry["idx"], entry.get("kind", "TEST")
+            if kind == ANY_KIND:
+                if index >= len(kinds):
+                    continue
+                kind, index = kinds[index], kinds[:index].count(kinds[index])
+            # An entry past the source's own nodes must not reach the next's.
+            if index < counts[kind]:
+                _merge_into(history.setdefault((kind, bases[kind] + index), {}),
+                            entry.get("attrs", {}))
+        bases.update(counts)
 
-    if not (scopes or coveritems or history or global_attrs):
-        return b""
+    for attrs in (*scopes.values(), *coveritems.values(), *history.values(),
+                  global_attrs):
+        _drop_bytes(attrs)
 
     out = {"version": 2}
-    if scopes:
+    if any(scopes.values()):
         out["scopes"] = [{"idx": i, "attrs": scopes[i]}
                          for i in sorted(scopes) if scopes[i]]
-    if coveritems:
+    if any(coveritems.values()):
         out["coveritems"] = [
             {"scope_idx": s, "ci_idx": c, "attrs": coveritems[(s, c)]}
             for (s, c) in sorted(coveritems) if coveritems[(s, c)]]
-    if history:
-        out["history"] = [{"idx": i, "attrs": history[i]}
-                          for i in sorted(history) if history[i]]
+    if any(history.values()):
+        out["history"] = [{"idx": i, "kind": k, "attrs": history[(k, i)]}
+                          for (k, i) in sorted(history) if history[(k, i)]]
     if global_attrs:
         out["global"] = global_attrs
+    if len(out) == 1:
+        return b""
     return json.dumps(out, separators=(',', ':')).encode()
+
+
+def _drop_bytes(attrs: dict):
+    """Leave out, with a warning, values that the JSON format can't hold."""
+    for key in [k for k, v in attrs.items() if isinstance(v, bytes)]:
+        from .ncdb_merger import MergeLossWarning
+        warnings.warn("Merging leaves out the attribute %r: its value is "
+                      "binary data." % key, MergeLossWarning, stacklevel=2)
+        del attrs[key]
 
 
 def _merge_into(target: dict, incoming: dict):

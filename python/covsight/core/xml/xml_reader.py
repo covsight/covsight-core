@@ -149,7 +149,7 @@ class XmlReader():
         physicalname = self.getAttr(histN, "physicalName", None)
         kind_str = self.getAttr(histN, "kind", None)
         # Convert string kind to HistoryNodeKind enum
-        from covsight.core.api.enums import HistoryNodeKind
+        from covsight.core.api.enums import HistoryNodeKind, TestStatusT
         if kind_str is not None:
             try:
                 kind = HistoryNodeKind(int(kind_str))
@@ -159,7 +159,9 @@ class XmlReader():
             kind = HistoryNodeKind.TEST
         
         ret = self.db.createHistoryNode(parent, logicalname, physicalname, kind)
-        ret.setTestStatus(self.getAttrBool(histN, "testStatus"))
+        # The schema has only passed or not; other backends store the enum.
+        ret.setTestStatus(TestStatusT.OK if self.getAttrBool(
+            histN, "testStatus") else TestStatusT.ERROR)
         self.setFloatIfEx(histN, ret.setSimTime, "simtime")
         self.setIfEx(histN, ret.setTimeUnit, "timeunit")
         self.setIfEx(histN, ret.setRunCwd, "runCwd")
@@ -177,6 +179,7 @@ class XmlReader():
         ret.setVendorToolVersion(histN.attrib["vendorToolVersion"])
         self.setIntIfEx(histN, ret.setSameTests, "sameTests")
         self.setIfEx(histN, ret.setComment, "comment")
+        self.read_user_attrs(histN, ret)
         
         return ret
     

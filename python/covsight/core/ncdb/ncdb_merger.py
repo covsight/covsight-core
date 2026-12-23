@@ -83,7 +83,6 @@ _STRUCTURAL_MEMBERS = frozenset({
 #: `coveritem_flags` carries exclusions and waivers, so dropping it silently
 #: changes closure numbers -- which is what the merge used to do.
 _ANNOTATIONAL_MEMBERS = {
-    MEMBER_ATTRS: merge_attrs,
     MEMBER_TAGS: merge_tags,
     MEMBER_COVERITEM_FLAGS: merge_coveritem_flags,
     MEMBER_FORMAL: merge_formal,
@@ -94,8 +93,8 @@ def _merge_annotational(name: str, payloads: List[bytes]) -> bytes:
     """Combine one annotational member across sources.
 
     Short-circuits when every source carries byte-identical content, which is
-    the normal case: runs of the same design share the same exclusions, tags
-    and attributes. That matters for more than elegance -- ``coveritem_flags``
+    the normal case: runs of the same design share the same exclusions and
+    tags. That matters for more than elegance -- ``coveritem_flags``
     is ~2.4 MB *uncompressed* on a 1.2M-bin design, so decoding and re-encoding
     it per source turned a 1.9 s merge into 6.6 s. Only genuinely divergent
     annotations pay the full merge.
@@ -246,7 +245,7 @@ class NcdbMerger:
         # One pass over the sources for everything that is not counts or
         # history: contributions, the annotational members, and the merge-op
         # table.  Opening each archive once matters -- this is the hot path.
-        per_source_contrib, annotational, merge_ops_payloads = \
+        per_source_contrib, annotational, merge_ops_payloads, attrs = \
             self._scan_sources(sources)
 
         # Not every bin is additive: a peak-active count is a high-water mark.
@@ -268,9 +267,13 @@ class NcdbMerger:
         # source's nodes land so its contributions can follow them.
         all_history = []
         history_offsets = []
+        history_kinds = []
         for s in sources:
+            nodes = self._read_history(s)
             history_offsets.append(len(all_history))
-            all_history.extend(self._read_history(s))
+            history_kinds.append(
+                [HistoryNodeKind(node.getKind()).name for node in nodes])
+            all_history.extend(nodes)
 
         # Add a MERGE history node
         merge_node = self._make_merge_node(target, sources)
@@ -329,6 +332,9 @@ class NcdbMerger:
             merged = _merge_annotational(name, payloads)
             if merged:
                 merged_members[name] = merged
+        attrs_bytes = merge_attrs(attrs, history_kinds)
+        if attrs_bytes:
+            merged_members[MEMBER_ATTRS] = attrs_bytes
 
         counts_bytes  = CountsWriter().serialize(merged_counts)
         history_bytes = HistoryWriter().serialize(all_history)
@@ -364,7 +370,8 @@ class NcdbMerger:
     def _scan_sources(self, sources):
         """One pass per source archive for everything but counts and history.
 
-        Returns ``(per_source_contrib, annotational, merge_ops_payloads)``.
+        Returns ``(per_source_contrib, annotational, merge_ops_payloads,
+        attrs)``; ``attrs`` has one payload per source, empty if it has none.
         Kept to a single ``ZipFile`` open per source: this runs on the fast
         path, and re-opening each archive per member class showed up
         immediately on a 1.2M-bin design.
@@ -373,6 +380,7 @@ class NcdbMerger:
         annotational: Dict[str, List[bytes]] = {name: [] for name
                                                 in _ANNOTATIONAL_MEMBERS}
         merge_ops_payloads: List[bytes] = []
+        attrs: List[bytes] = []
 
         for src in sources:
             with zipfile.ZipFile(src, "r") as zf:
@@ -384,10 +392,12 @@ class NcdbMerger:
                 for name in _ANNOTATIONAL_MEMBERS:
                     if name in names:
                         annotational[name].append(zf.read(name))
+                attrs.append(zf.read(MEMBER_ATTRS)
+                             if MEMBER_ATTRS in names else b"")
                 if MEMBER_MERGE_OPS in names:
                     merge_ops_payloads.append(zf.read(MEMBER_MERGE_OPS))
 
-        return per_source_contrib, annotational, merge_ops_payloads
+        return per_source_contrib, annotational, merge_ops_payloads, attrs
 
     # ── Cross-schema fallback ─────────────────────────────────────────────
 
