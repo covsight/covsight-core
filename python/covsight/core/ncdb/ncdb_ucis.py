@@ -55,7 +55,8 @@ class NcdbUCIS(MemUCIS):
     MemUCIS state is merged into *self* so that all existing MemUCIS methods
     work transparently.
 
-    The lazy-loading covers two independent units:
+    The lazy-loading covers these independent units:
+
     - **history**: loaded when ``historyNodes()`` is first called.
     - **scopes**: loaded when ``scopes()`` or any scope-creation method is
       called for the first time.
