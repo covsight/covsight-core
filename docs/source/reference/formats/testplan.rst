@@ -447,9 +447,8 @@ The state of a row is the first of these that applies:
      - The row, or all the coverage it names, is deferred.
    * - ``not_run``
      - yes
-     - A test in ``tests`` is not in the database or was
-       :ref:`skipped <closure-skipped>`, or the row has only must-fail tests
-       and that is so for one of them.
+     - A test in ``tests`` or ``must_fail_tests`` is not in the database or
+       was :ref:`skipped <closure-skipped>`.
    * - ``open``
      - yes
      - The tests ran as expected, but a bin is neither hit nor waived.
@@ -486,6 +485,10 @@ Skipped tests
 .. versionchanged:: 0.3.3
    A skipped test counted as passed when its status was ``OK``.
 
+.. versionchanged:: 0.3.4
+   A must-fail test that did not run did not block a row whose ``tests``
+   passed.
+
 A skipped test has not run, so its row is ``not_run`` and blocks its gate.  A
 test record stands for a skipped test when its status is ``MISSING``, or when
 its attribute ``pssunit.status`` is ``skip``.  ``pssc test`` up to 0.8.0 writes
@@ -499,9 +502,9 @@ the second form, with the status ``OK``.  In Python,
 * A failure comes first: if one test failed and another was skipped, the row is
   ``failing``.
 * For ``must_fail_tests``, one that passed makes the row ``failing``, also
-  beside a skipped one.  Without that, a skipped one has not shown its bug, and
-  counts as not run.  If the row also has ``tests`` that passed, this does not
-  block it, but the reason says ``must-fail test not run``.
+  beside a skipped one.  Without that, one that was skipped or is not in the
+  database has not shown its bug: the row is ``not_run``, also when its
+  ``tests`` passed and its bins are hit.
 * Hits recorded for a skipped test do not count, and ``result.notes`` says so.
 
 The reason tells a skipped test from one that is not in the database:
@@ -518,6 +521,8 @@ The reason tells a skipped test from one that is not in the database:
      - The test was skipped.
    * - ``not run: smoke_* (skipped: smoke_b)``
      - Of the tests that match, ``smoke_b`` was skipped.
+   * - ``must-fail test not run: bug_7 (skipped)``
+     - The same for a test in ``must_fail_tests``.
 
 In ``row.tests``, ``skipped`` is the number of skipped records, and
 ``never_ran`` lists the tests that were only ever skipped.

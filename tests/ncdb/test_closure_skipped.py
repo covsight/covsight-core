@@ -109,6 +109,32 @@ def test_must_fail(form, runs, state):
     assert row.state == state
 
 
+@pytest.mark.parametrize("tests, must_fail, state, reason", [
+    (["ok"], ["skipped"], RowState.NOT_RUN,
+     "must-fail test not run: skipped (skipped)"),
+    (["ok"], ["absent"], RowState.NOT_RUN, "must-fail test not run: absent"),
+    (["ok"], ["bug", "skipped"], RowState.NOT_RUN,
+     "must-fail test not run: skipped (skipped)"),
+    ([], ["skipped"], RowState.NOT_RUN,
+     "must-fail test not run: skipped (skipped)"),
+    (["ok", "gone"], ["skipped", "absent"], RowState.NOT_RUN,
+     "not run: gone; must-fail test not run: skipped (skipped), absent"),
+    # A real failure comes first, on either side.
+    (["bug"], ["skipped"], RowState.FAILING, "failed: bug"),
+    (["bug"], ["absent"], RowState.FAILING, "failed: bug"),
+    (["ok"], ["ok2", "skipped"], RowState.FAILING,
+     "must fail but passed: ok2"),
+    # When all of them ran, the verdict is as before.
+    (["ok"], ["bug"], RowState.TESTS_ONLY,
+     "1 test passed; no coverage named"),
+])
+def test_must_fail_beside_other_tests(form, tests, must_fail, state, reason):
+    db = make_db([("ok", PASS), ("ok2", PASS), ("bug", FAIL),
+                  ("skipped", SKIP)], form)
+    row, _ = judge(db, tests, must_fail)
+    assert (row.state, row.reason) == (state, reason)
+
+
 def test_verdict_says_what_was_skipped(form):
     row, older = judge(make_db([("t_a", PASS), ("t_b", SKIP)], form), ["t_*"])
     verdict = row.to_dict()["tests"][0]

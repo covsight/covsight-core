@@ -247,7 +247,8 @@ A row can say that a test is expected to fail, or that it is put off:
 
 ``uart_break`` is ``must_fail`` while its test fails, which does not block the
 gate.  Once the bug is fixed the test passes and the row turns ``failing``, so
-that somebody moves the test to ``tests``.  ``uart_second_port`` is
+that somebody moves the test to ``tests``.  If the test was skipped or did not
+run at all, the row is ``not_run`` and blocks the gate.  ``uart_second_port`` is
 ``deferred`` and does not block the gate either.  The gate message and the
 Markdown summary count both kinds, so they are not forgotten.
 

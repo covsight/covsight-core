@@ -131,11 +131,19 @@ class TestStates:
     def test_must_fail_not_run(self, db):
         _, row = judge(db, must_fail_tests=["bad", "gone"])
         assert row.state is RowState.NOT_RUN
+        assert row.reason == "must-fail test not run: gone"
 
-    def test_absent_must_fail_test_beside_passing_tests_is_mentioned(self, db):
+    def test_absent_must_fail_test_beside_passing_tests(self, db):
         _, row = judge(db, tests=["t1"], must_fail_tests=["gone"])
-        assert row.state is RowState.TESTS_ONLY
-        assert "gone" in row.reason
+        assert row.state is RowState.NOT_RUN
+        assert row.reason == "must-fail test not run: gone"
+
+    def test_absent_must_fail_test_beside_hit_coverage(self, db):
+        _, row = judge(db, tests=["t1"], must_fail_tests=["gone"],
+                       coverage=["cg_arb.cp.a"])
+        assert row.state is RowState.NOT_RUN
+        assert row.bins_with("hit")
+        assert row.reason == "must-fail test not run: gone"
 
     def test_no_test(self, db):
         _, row = judge(db, coverage=["cg_arb.cp.a"])

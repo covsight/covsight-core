@@ -10,7 +10,8 @@ The state of a row is the first of these that applies (:class:`RowState`):
 2. ``error``      -- a coverage name is not in the database.
 3. ``failing``    -- a mapped test failed, or a must-fail test passed.
 4. ``deferred``   -- the row, or all the coverage it names, is put off.
-5. ``not_run``    -- a mapped test is not in the database, or was skipped.
+5. ``not_run``    -- a mapped or must-fail test is not in the database, or was
+   skipped.
 6. ``open`` / ``closed`` / ``tests_only`` -- the row has tests.
 7. ``must_fail``  -- its must-fail tests failed, as expected.
 8. ``no_test``    -- nothing shows what the row asks for.
@@ -792,8 +793,13 @@ def _state_of(row: ClosureRow) -> Tuple[RowState, str]:
 
     absent = [t._not_run_text() for t in tests if t.status == "not_run"]
     must_absent = [t._not_run_text() for t in must if t.status == "not_run"]
-    if absent or (must_absent and not tests):
-        return RowState.NOT_RUN, f"not run: {_some(absent or must_absent)}"
+    if absent or must_absent:
+        parts = []
+        if absent:
+            parts.append(f"not run: {_some(absent)}")
+        if must_absent:
+            parts.append(f"must-fail test not run: {_some(must_absent)}")
+        return RowState.NOT_RUN, "; ".join(parts)
 
     unhit = [b.name for b in row.bins_with("unhit")]
     excused = row.bins_with("waived") + row.bins_with("infeasible")
@@ -809,8 +815,6 @@ def _state_of(row: ClosureRow) -> Tuple[RowState, str]:
                      f"({_some(list(ids))})")
     if row.deferred_coverage:
         extra.append(f"deferred: {_some(list(row.deferred_coverage))}")
-    if must_absent:
-        extra.append(f"must-fail test not run: {_some(must_absent)}")
     tail = "".join("; " + e for e in extra)
 
     if tests and not only_excused:
@@ -820,7 +824,7 @@ def _state_of(row: ClosureRow) -> Tuple[RowState, str]:
         return RowState.CLOSED, (f"{_count(len(tests), 'test')} passed, "
                                  f"{_count(len(row.bins_with('hit')), 'bin')} "
                                  f"hit{tail}")
-    if must and not must_absent:
+    if must:
         return RowState.MUST_FAIL, (
             f"failed as expected: {_some([t.name for t in must])}{tail}")
     if tests:
