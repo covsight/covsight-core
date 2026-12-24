@@ -14,6 +14,9 @@ import { IssueSet } from '../ncdb/IssueSet.js';
 import { IssuesMeta } from '../ncdb/IssuesMeta.js';
 import { IssuesHistoryReader } from '../ncdb/issuesHistoryReader.js';
 import { IssuesHistoryWriter } from '../ncdb/issuesHistoryWriter.js';
+import { type RunStats, RunStatsReader } from '../ncdb/runStatsReader.js';
+import { TestHits } from '../ncdb/testHits.js';
+import { WaiverSet } from '../ncdb/WaiverSet.js';
 
 export class MemUCIS extends MemScope implements UCIS {
   private readonly historyNodesList: MemHistoryNode[] = [];
@@ -29,6 +32,11 @@ export class MemUCIS extends MemScope implements UCIS {
   public issueHistory: IssuesHistoryReader | null = null;
   public issueHistoryWriter: IssuesHistoryWriter | null = null;
   public _issuesMetaRaw: string | null = null;
+  /** What each test contributed to each bin. */
+  public readonly testHits = new TestHits();
+  public _waiversRaw: Uint8Array | null = null;
+  public _testplanRaw: string | null = null;
+  public _runStatsRaw: { registry: Uint8Array; stats: Uint8Array } | null = null;
 
   constructor() {
     super(null, ScopeTypeT.RESERVEDSCOPE, '', null, null);
@@ -50,6 +58,10 @@ export class MemUCIS extends MemScope implements UCIS {
     this.issueHistory = null;
     this.issueHistoryWriter = null;
     this._issuesMetaRaw = null;
+    this.testHits.clear();
+    this._waiversRaw = null;
+    this._testplanRaw = null;
+    this._runStatsRaw = null;
   }
 
   createHistoryNode(kind: HistoryNodeKind, name: string, parent: HistoryNode | null = null): HistoryNode {
@@ -108,6 +120,21 @@ export class MemUCIS extends MemScope implements UCIS {
       this._issuesMetaRaw = null;
     }
     return this.issuesMeta;
+  }
+
+  /** The waivers stored in the file, or null. They are not applied to the bins. Throws when they are malformed. */
+  getWaivers(): WaiverSet | null {
+    return this._waiversRaw && WaiverSet.fromBytes(this._waiversRaw);
+  }
+
+  /** The testplan stored in the file as the JSON value it was written as, or null. */
+  getTestplan(): unknown {
+    return this._testplanRaw === null ? null : JSON.parse(this._testplanRaw);
+  }
+
+  /** Statistics of the runs of a regression kept over time; its tests need not be in the history nodes. */
+  getRunStats(): RunStats[] {
+    return this._runStatsRaw ? new RunStatsReader().read(this._runStatsRaw.registry, this._runStatsRaw.stats) : [];
   }
 
   override getIntProperty(prop: IntProperty): number {

@@ -27,7 +27,8 @@ What the Reader Supports
 
 ``NcdbReader`` opens the files the Python library writes today, and older ones.
 It reads the scopes, the bins with their count, type, goal, ``at_least`` and
-flags (exclusions included), crosses, sources, design units, tests and issues.
+flags (exclusions included), crosses, sources, design units, tests with their
+attributes, and issues.
 
 - **Several runs in one file.** The counts of all runs are combined, by the
   merge rule the file gives for each bin. Single runs cannot be selected, as
@@ -35,6 +36,14 @@ flags (exclusions included), crosses, sources, design units, tests and issues.
   out without a warning: its hits are not in the total.
 - **Test status.** ``testStatus`` is ``null`` for a test with no recorded status.
   Python reports ``OK`` for such a test.
+- **Hits of each test.** ``db.testHits`` gives what each test contributed to each
+  bin, by the test's position in the history. The counts of the bins are those of
+  all tests, failed ones included.
+- **Waivers and testplan.** ``db.getWaivers()`` and ``db.getTestplan()`` return
+  what the file holds, or ``null``. Neither changes the bins, and this library
+  does not judge a testplan.
+- **Regressions kept over time.** ``db.getRunStats()`` returns how often each test
+  ran, passed and failed; the single runs are not read.
 - **Newer files.** An unknown version or merge rule in a part that is read is an
   error, rather than a guess at the counts.
 
@@ -47,19 +56,15 @@ name, count, type or exclusion:
 
    * - Member
      - What it holds
-   * - ``waivers.json``, ``testplan.json``
-     - Waivers and the testplan. Waivers are not applied to the bins.
-   * - ``contrib/*``
-     - What each test contributed to each bin
    * - ``attrs.bin``, ``tags.json``, ``properties.json``
-     - User attributes, tags, and properties set on scopes
+     - Attributes of scopes and bins (those of tests are read), tags, and
+       properties set on scopes
    * - ``coveritem_sources.bin``
      - The source line of each bin. The source lines of scopes are read.
    * - ``toggle.bin``, ``fsm.bin``, ``formal.bin``
      - Toggle signal names and kinds, FSM state values, formal results
-   * - ``test_registry.bin``, ``test_stats.bin``, ``history/*``,
-       ``contrib_index.bin``, ``squash_log.bin``
-     - The test history of a regression kept over time
+   * - ``history/*``, ``contrib_index.bin``, ``squash_log.bin``
+     - The single runs of a regression kept over time
 
 Of a test, the arguments, simulated time and its unit, CPU time, cost, physical
 name, vendor fields and a date stored as a number are not read either.
@@ -104,8 +109,11 @@ counts, crosses, sources and issues are kept in a rewritten file. This is lost:
      - The issues themselves are kept. ``issues_meta.json`` is written only if
        ``getIssuesMeta()`` was called on the database first; the issue history is
        not written.
+   * - Waivers, the testplan, the hits of each test, test attributes and run
+       statistics
+     - Gone, although the reader reads them
    * - Everything the reader skips
-     - Gone, waivers and the testplan included
+     - Gone
 
 To change a file from the Python library, use the Python library.
 

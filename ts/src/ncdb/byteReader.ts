@@ -21,6 +21,28 @@ export class ByteReader {
     return this.view.getUint8(this.take(1));
   }
 
+  u32(): number {
+    return this.view.getUint32(this.take(4), true);
+  }
+
+  f32(): number {
+    return this.view.getFloat32(this.take(4), true);
+  }
+
+  f64(): number {
+    return this.view.getFloat64(this.take(8), true);
+  }
+
+  bytes(length: number): Uint8Array {
+    const start = this.take(length);
+    return this.buf.subarray(start, start + length);
+  }
+
+  /** Everything not read yet. */
+  rest(): Uint8Array {
+    return this.bytes(this.buf.length - this.offset);
+  }
+
   varint(): bigint {
     const { value, bytesRead } = readVarint(this.buf, this.offset);
     this.offset += bytesRead;
@@ -34,8 +56,7 @@ export class ByteReader {
   /** A varint byte length followed by that many bytes of UTF-8. */
   string(): string {
     const length = this.varintNumber();
-    const start = this.take(length);
-    return new TextDecoder().decode(this.buf.subarray(start, start + length));
+    return new TextDecoder().decode(this.bytes(length));
   }
 
   private take(length: number): number {

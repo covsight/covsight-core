@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import type { MemUCIS } from '../mem/MemUCIS.js';
 import {
+  MEMBER_ATTRS,
   MEMBER_COUNTS,
   MEMBER_COVERITEM_FLAGS,
   MEMBER_COVERITEM_TYPES,
@@ -16,6 +17,10 @@ import {
   MEMBER_SCOPE_TREE,
   MEMBER_SOURCES,
   MEMBER_STRINGS,
+  MEMBER_TEST_REGISTRY,
+  MEMBER_TEST_STATS,
+  MEMBER_TESTPLAN,
+  MEMBER_WAIVERS,
   NCDB_FORMAT,
 } from './constants.js';
 import { CountsReader } from './countsReader.js';
@@ -31,6 +36,8 @@ import { mergeCounts, MergeOpsReader, RunsReader } from './runsReader.js';
 import { ScopeTreeReader } from './scopeTreeReader.js';
 import { SourcesReader } from './sourcesReader.js';
 import { StringTable } from './stringTable.js';
+import { TestAttributesReader } from './testAttributesReader.js';
+import { TestHits } from './testHits.js';
 
 export class NcdbReader {
   /** Browser-safe: create a new MemUCIS from raw NCDB ZIP bytes. */
@@ -102,6 +109,21 @@ export class NcdbReader {
     if (historyEntry) {
       new HistoryReader().read(await historyEntry.async('uint8array'), db);
     }
+    const attrsEntry = zip.file(MEMBER_ATTRS);
+    if (attrsEntry) {
+      new TestAttributesReader().read(await attrsEntry.async('uint8array'), db);
+    }
+    for (const [name, entry] of Object.entries(zip.files)) {
+      const test = TestHits.historyIndex(name);
+      if (test !== null) {
+        db.testHits.add(test, await entry.async('uint8array'));
+      }
+    }
+    db._waiversRaw = (await zip.file(MEMBER_WAIVERS)?.async('uint8array')) ?? null;
+    db._testplanRaw = (await zip.file(MEMBER_TESTPLAN)?.async('string')) ?? null;
+    const registry = await zip.file(MEMBER_TEST_REGISTRY)?.async('uint8array');
+    const stats = await zip.file(MEMBER_TEST_STATS)?.async('uint8array');
+    db._runStatsRaw = registry && stats ? { registry, stats } : null;
   }
 
   /** The counts of the file; of all its runs together when it holds several. */

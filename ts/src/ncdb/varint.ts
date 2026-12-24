@@ -1,4 +1,8 @@
 export function readVarint(buf: Uint8Array, offset: number): { value: bigint; bytesRead: number } {
+  const first = buf[offset];
+  if (first !== undefined && first < 0x80) {
+    return { value: BigInt(first), bytesRead: 1 }; // most numbers in a file
+  }
   let value = 0n;
   let shift = 0n;
   let index = offset;

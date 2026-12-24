@@ -8,6 +8,7 @@
  * Import paths are relative to tests/compat/helpers/ → ts/dist/
  */
 
+import { readFile } from 'node:fs/promises';
 import { MemUCIS } from '../../../ts/dist/mem/index.js';
 import { CoverTypeT } from '../../../ts/dist/api/enums/CoverTypeT.js';
 import { ScopeTypeT } from '../../../ts/dist/api/enums/ScopeTypeT.js';
@@ -24,6 +25,7 @@ import {
   RES_NONE, RES_FIXED, RES_WONT_FIX,
   LINK_BLOCKED_BY, LINK_CAUSED_BY, LINK_RELATED,
 } from '../../../ts/dist/ncdb/constants.js';
+import { waiverGlob } from '../../../ts/dist/ncdb/WaiverSet.js';
 import { IssuesMeta } from '../../../ts/dist/ncdb/IssuesMeta.js';
 
 // ---------------------------------------------------------------------------
@@ -342,9 +344,21 @@ async function cmdBins(filePath) {
     tests.push({
       name: node.testName,
       status: node.testStatus === null ? null : TestStatusT[node.testStatus],
+      attributes: Object.fromEntries(node.attributes),
     });
   }
-  process.stdout.write(JSON.stringify({ bins, tests }));
+  const hits = db.testHits.tests().map((test) => [
+    test, [...db.testHits.hits(test)].map(({ bin, count }) => [bin, String(count)])]);
+  const waivers = db.getWaivers()?.waivers ?? null;
+  const testplan = db.getTestplan();
+  const run_stats = db.getRunStats().map((s) => [s.name, s.totalRuns, s.passCount, s.failCount, s.errorCount]);
+  process.stdout.write(JSON.stringify({ bins, tests, hits, waivers, testplan, run_stats }));
+}
+
+/** Prints, for each [pattern, text] of the JSON in *filePath*, whether they match. */
+async function cmdGlob(filePath) {
+  const pairs = JSON.parse(await readFile(filePath, 'utf-8'));
+  process.stdout.write(JSON.stringify(pairs.map(([pattern, text]) => waiverGlob(pattern)(text))));
 }
 
 async function cmdWrite(scenarioName, filePath) {
@@ -373,6 +387,8 @@ if (cmd === 'read') {
   const [filePath] = rest;
   if (!filePath) { console.error('Usage: ts_dump.mjs bins <file>'); process.exit(1); }
   await cmdBins(filePath);
+} else if (cmd === 'glob') {
+  await cmdGlob(rest[0]);
 } else if (cmd === 'write') {
   const [scenarioName, filePath] = rest;
   if (!scenarioName || !filePath) {
@@ -381,6 +397,6 @@ if (cmd === 'read') {
   }
   await cmdWrite(scenarioName, filePath);
 } else {
-  console.error('Usage: ts_dump.mjs <read|bins|write> ...');
+  console.error('Usage: ts_dump.mjs <read|bins|glob|write> ...');
   process.exit(1);
 }
